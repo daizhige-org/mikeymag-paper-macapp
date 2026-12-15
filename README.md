@@ -1,4 +1,4 @@
-<img src="Paper/Assets.xcassets/AppIcon.appiconset/Paper-256.png" alt="Paper 图标" width="96">
+<img src=".github/paper-striped-logo.png" alt="Paper 2.0 蓝黄条纹图标" width="96">
 
 # Paper
 
