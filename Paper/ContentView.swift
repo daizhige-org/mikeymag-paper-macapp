@@ -33,6 +33,7 @@ private struct PDFSearchMatch: Identifiable {
     let id: String
     let pageNumber: Int
     let snippet: String
+    let matchedText: String
     let selection: PDFSelection
 }
 
@@ -45,9 +46,10 @@ private struct PDFSearchPageGroup: Identifiable {
 private struct PDFSearchQuery: Equatable {
     let document: PDFDocument?
     let text: String
+    let mode: PDFSearchMode
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.document === rhs.document && lhs.text == rhs.text
+        lhs.document === rhs.document && lhs.text == rhs.text && lhs.mode == rhs.mode
     }
 }
 
@@ -128,6 +130,7 @@ struct ContentView: View {
     @State private var pageFavorites: [PDFPageFavorite] = []
     @State private var sidebarEditingDismissSignal: Int = 0
     @State private var searchText: String = ""
+    @State private var searchMode: PDFSearchMode = .exact
     @State private var searchDismissSignal: Int = 0
     @State private var searchNavigationCommand = SearchNavigationCommand(selection: nil, id: 0)
     @State private var searchResultScrollPositions: [String: String] = [:]
@@ -214,6 +217,7 @@ struct ContentView: View {
             ReaderToolbarView(
                 selectedAnnotationTool: $selectedAnnotationTool,
                 searchText: $searchText,
+                searchMode: $searchMode,
                 dismissSignal: searchDismissSignal,
                 dismissSearch: dismissSearchFocus,
                 showsSearchField: pdfDocument != nil,
@@ -315,7 +319,11 @@ struct ContentView: View {
                                     sourceURL: currentPDFURL,
                                     documentKey: currentPDFIdentifier,
                                     displaySession: displaySession,
-                                    realtime: openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.realtime
+                                    realtime: openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.realtime,
+                                    onReadingPositionChanged: { position in
+                                        guard pdfDocument === document, let id = currentPDFIdentifier else { return }
+                                        readingPositionStore.save(viewport: position, for: id)
+                                    }
                                 )
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .overlay(alignment: .bottomTrailing) {
@@ -350,7 +358,6 @@ struct ContentView: View {
                     if isSearchResultsVisible {
                         SearchResultsSidebarView(
                             groups: searchPageGroups,
-                            keyword: trimmedSearchText,
                             scrollPositionID: searchResultScrollPositionBinding,
                             restoreCommand: searchResultRestoreCommand,
                             jumpToMatch: jumpToSearchMatch
@@ -411,7 +418,7 @@ struct ContentView: View {
         readerLayout
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
-            storeCurrentPDFTabState()
+            storeCurrentPDFTabState(captureViewport: false)
         }
         .onChange(of: sessionRecord) { _, record in
             if restoredSession && sessionBeforeQuit == nil {
@@ -427,7 +434,9 @@ struct ContentView: View {
             }
             try? await Task.sleep(for: .milliseconds(130))
             guard !Task.isCancelled, searchQuery == query else { return }
-            searchResults = findSearchMatches(in: document, keyword: query.text)
+            let matches = await findSearchMatches(in: document, query: query)
+            guard !Task.isCancelled, searchQuery == query else { return }
+            searchResults = matches
             completedSearch = query
             scheduleSearchResultScrollRestoration()
         }
@@ -583,8 +592,6 @@ struct ContentView: View {
 
         if selectedPDFTabID != nextTabID {
             loadPDFTab(tab)
-            sendZoomCommand(.fitWidth)
-            restoreReadingPosition(tab.currentPageNumber)
         }
 
         pendingCloseAction = .quitApp
@@ -652,8 +659,6 @@ struct ContentView: View {
         }
         if let tab = openPDFTabs.first(where: { $0.id == previousSelection }) ?? openPDFTabs.first {
             loadPDFTab(tab)
-            sendZoomCommand(.fitWidth)
-            sendPageCommand(.goToPage, pageNumber: tab.currentPageNumber, recordsHistory: false)
         }
     }
 
@@ -784,11 +789,6 @@ struct ContentView: View {
     private func appendAndShowPDFTab(_ tab: OpenPDFTab) {
         openPDFTabs.append(tab)
         loadPDFTab(tab)
-        sendZoomCommand(.fitWidth)
-
-        if tab.currentPageNumber > 1 {
-            restoreReadingPosition(tab.currentPageNumber)
-        }
         if let session = tab.realtime {
             session.connection.acknowledge(session: session.id, revision: session.revision)
             showRealtimeTab(tab.id)
@@ -834,8 +834,6 @@ struct ContentView: View {
         finishCurrentTextAnnotationEditing()
         storeCurrentPDFTabState()
         loadPDFTab(tab)
-        sendZoomCommand(.fitWidth)
-        restoreReadingPosition(tab.currentPageNumber)
     }
 
     private func requestClosePDFTab(_ tabID: String) {
@@ -850,8 +848,6 @@ struct ContentView: View {
         if tab.hasUnsavedChanges {
             if tabID != selectedPDFTabID {
                 loadPDFTab(tab)
-                sendZoomCommand(.fitWidth)
-                restoreReadingPosition(tab.currentPageNumber)
             }
             pendingCloseAction = .closePDFTab(tabID)
             isShowingSaveConfirmation = true
@@ -886,8 +882,6 @@ struct ContentView: View {
         if wasSelected {
             if let replacementTab {
                 loadPDFTab(replacementTab)
-                sendZoomCommand(.fitWidth)
-                restoreReadingPosition(replacementTab.currentPageNumber)
             } else {
                 clearDisplayedPDF()
             }
@@ -946,6 +940,9 @@ struct ContentView: View {
         pageFavoriteStore.save(favorites: openPDFTabs[index].favorites, for: newIdentifier, maxPageCount: openPDFTabs[index].totalPageCount)
         pageFavoriteStore.save(favorites: [], for: renamingPDFTabID, maxPageCount: openPDFTabs[index].totalPageCount)
         readingPositionStore.save(pageNumber: openPDFTabs[index].currentPageNumber, for: newIdentifier, maxPageCount: openPDFTabs[index].totalPageCount)
+        if let position = readingPositionStore.viewport(for: renamingPDFTabID, maxPageCount: openPDFTabs[index].totalPageCount) {
+            readingPositionStore.save(viewport: position, for: newIdentifier)
+        }
 
         openPDFTabs[index].id = newIdentifier
         openPDFTabs[index].url = newURL
@@ -1024,10 +1021,16 @@ struct ContentView: View {
         pageFavorites = tab.favorites
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
+        if tab.realtime == nil, let position = readingPositionStore.viewport(for: tab.id, maxPageCount: tab.totalPageCount) {
+            sendPageCommand(.restore(position), pageNumber: position.pageNumber, recordsHistory: false)
+        } else {
+            sendZoomCommand(.fitWidth)
+            sendPageCommand(.goToPage, pageNumber: tab.currentPageNumber, recordsHistory: false)
+        }
         scheduleSearchResultScrollRestoration()
     }
 
-    private func storeCurrentPDFTabState() {
+    private func storeCurrentPDFTabState(captureViewport: Bool = true) {
         guard let selectedPDFTabID,
               let index = openPDFTabs.firstIndex(where: { $0.id == selectedPDFTabID }) else {
             return
@@ -1038,6 +1041,7 @@ struct ContentView: View {
         openPDFTabs[index].pageHistory = pageHistory
         openPDFTabs[index].hasUnsavedChanges = hasUnsavedPDFChanges
         openPDFTabs[index].favorites = pageFavorites
+        if captureViewport { saveDisplayedViewport() }
     }
 
     private func sendPageCommand(
@@ -1079,14 +1083,11 @@ struct ContentView: View {
         storeCurrentPDFTabState()
     }
 
-    private func restoreReadingPosition(_ pageNumber: Int) {
-        DispatchQueue.main.async {
-            sendPageCommand(
-                .goToPage,
-                pageNumber: pageNumber,
-                recordsHistory: false
-            )
-        }
+    private func saveDisplayedViewport() {
+        guard let id = currentPDFIdentifier, let view = displaySession.view,
+              view.documentKey == id, view.document === pdfDocument,
+              let position = view.readingViewport() else { return }
+        readingPositionStore.save(viewport: position, for: id)
     }
 
     private func saveCurrentReadingPosition(_ pageNumber: Int) {
@@ -1340,7 +1341,7 @@ struct ContentView: View {
             return nil
         }
 
-        return currentPDFIdentifier + "\u{1F}" + trimmedSearchText.lowercased()
+        return [currentPDFIdentifier, searchMode.rawValue, trimmedSearchText.lowercased()].joined(separator: "\u{1F}")
     }
 
     private var searchResultScrollPositionBinding: Binding<String?> {
@@ -1358,34 +1359,40 @@ struct ContentView: View {
     }
 
     private var searchQuery: PDFSearchQuery {
-        PDFSearchQuery(document: pdfDocument, text: trimmedSearchText)
+        PDFSearchQuery(document: pdfDocument, text: trimmedSearchText, mode: searchMode)
     }
 
     private var searchMatches: [PDFSearchMatch] {
         completedSearch == searchQuery ? searchResults : []
     }
 
-    private func findSearchMatches(in document: PDFDocument, keyword: String) -> [PDFSearchMatch] {
-        document
-            .findString(keyword, withOptions: .caseInsensitive)
-            .enumerated()
-            .compactMap { resultIndex, selection -> PDFSearchMatch? in
-                guard let page = selection.pages.first else {
-                    return nil
+    @MainActor
+    private func findSearchMatches(in document: PDFDocument, query: PDFSearchQuery) async -> [PDFSearchMatch] {
+        let search = PDFTextSearch(query.text, mode: query.mode)
+        var matches: [PDFSearchMatch] = []
+        for pageIndex in 0..<document.pageCount {
+            if pageIndex % 8 == 0 { await Task.yield() }
+            guard !Task.isCancelled else { return [] }
+            guard let page = document.page(at: pageIndex), let text = page.string else { continue }
+            let source = text as NSString
+            for (resultIndex, range) in search.ranges(in: text).enumerated() {
+                if resultIndex > 0, resultIndex % 64 == 0 {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return [] }
                 }
-
-                let pageIndex = document.index(for: page)
-                guard pageIndex != NSNotFound else {
-                    return nil
-                }
-
-                return PDFSearchMatch(
+                guard let selection = page.selection(for: range) else { continue }
+                let matchedText = source.substring(with: range)
+                    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                matches.append(PDFSearchMatch(
                     id: "\(pageIndex + 1)-\(resultIndex)",
                     pageNumber: pageIndex + 1,
-                    snippet: searchSnippet(for: selection, on: page, keyword: keyword),
+                    snippet: searchSnippet(for: selection, on: page, keyword: matchedText),
+                    matchedText: matchedText,
                     selection: selection
-                )
+                ))
             }
+        }
+        return matches
     }
 
     private var searchPageGroups: [PDFSearchPageGroup] {
@@ -1514,7 +1521,6 @@ struct ContentView: View {
 
 private struct SearchResultsSidebarView: View {
     let groups: [PDFSearchPageGroup]
-    let keyword: String
     @Binding var scrollPositionID: String?
     let restoreCommand: SearchResultRestoreCommand
     let jumpToMatch: (PDFSearchMatch) -> Void
@@ -1580,7 +1586,7 @@ private struct SearchResultsSidebarView: View {
         Button {
             jumpToMatch(match)
         } label: {
-            Text(highlightedSnippet(match.snippet))
+            Text(highlightedSnippet(match.snippet, keyword: match.matchedText))
                 .font(.system(size: 12))
                 .foregroundColor(.primary.opacity(0.82))
                 .lineLimit(5)
@@ -1610,7 +1616,7 @@ private struct SearchResultsSidebarView: View {
         }
     }
 
-    private func highlightedSnippet(_ snippet: String) -> AttributedString {
+    private func highlightedSnippet(_ snippet: String, keyword: String) -> AttributedString {
         var attributed = AttributedString(snippet)
         guard !keyword.isEmpty else {
             return attributed

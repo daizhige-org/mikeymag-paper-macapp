@@ -5,7 +5,7 @@ import SwiftUI
     @MainActor static func main() {
         _ = NSApplication.shared
         for width in [800.0, 1100.0, 1500.0] {
-            let toolbar = ReaderToolbarView(selectedAnnotationTool: .constant(.browse), searchText: .constant(""),
+            let toolbar = ReaderToolbarView(selectedAnnotationTool: .constant(.browse), searchText: .constant(""), searchMode: .constant(.exact),
                 dismissSignal: 0, dismissSearch: {}, showsSearchField: true,
                 isSidebarVisible: false, toggleSidebar: {}, zoomOut: {}, zoomIn: {}, fitWidth: {})
             let host = NSHostingView(rootView: toolbar.background(Color.white).preferredColorScheme(.light))

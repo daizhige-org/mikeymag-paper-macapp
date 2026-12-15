@@ -11,6 +11,8 @@ sources=(
     Paper/TextAnnotationController.swift
     Paper/PDFLinkPreviewView.swift
     Paper/PDFDisplaySession.swift
+    Paper/PDFTextSearch.swift
+    Paper/ReadingPositionStore.swift
     Paper/TeXPreview.swift
     Paper/PDFDocumentStore.swift
     Paper/RtexBridge.swift
@@ -34,8 +36,8 @@ sources=(
 )
 if [ "$#" -eq 0 ]; then
     node Tests/TeXExtensionRegression.cjs
-    set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
-        AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
+    set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
+        PDFReadingInteractionRegression AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
         MathAnnotationRegression MathLayoutRegression
 fi
@@ -50,11 +52,14 @@ for test in "$@"; do
     if [ "$test" = OCRRequestRegression ]; then
         compileSources=(Paper/OCRConfiguration.swift Paper/OCRHTTPTransport.swift Paper/OCRRecognitionService.swift)
     fi
+    if [ "$test" = PDFTextSearchRegression ]; then
+        compileSources=(Paper/PDFTextSearch.swift)
+    fi
     if [ "$test" = TextAnnotationHostingRegression ]; then compileSources+=(Paper/AnnotationOptionsBarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = PDFRegionToolbarRegression ]; then compileSources+=(Paper/ReaderToolbarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = RegionFavoriteRegression ]; then compileSources+=(Paper/RegionFavoriteLibrary.swift Paper/RegionFavoritePreviewController.swift Paper/RegionFavoritesView.swift); fi
     printf '\nRunning %s\n' "$test"
-    xcrun swiftc -swift-version 5 -default-isolation MainActor -parse-as-library \
+    xcrun swiftc -swift-version 5 -default-isolation MainActor -parse-as-library -module-cache-path "$output/modules" \
         "${compileSources[@]}" "Tests/$test.swift" -o "$output/$test"
     "$output/$test"
 done

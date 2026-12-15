@@ -39,6 +39,7 @@ struct PDFKitView: NSViewRepresentable {
     var documentKey: String? = nil
     var displaySession: PDFDisplaySession? = nil
     var realtime: RtexPreviewSession? = nil
+    var onReadingPositionChanged: ((PDFReadingPosition) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -68,6 +69,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.sourceURL = sourceURL
         pdfView.documentKey = documentKey
         pdfView.realtime = realtime
+        pdfView.onReadingPositionChanged = onReadingPositionChanged
         displaySession?.view = pdfView
         pdfView.configureOCRRecognition()
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
@@ -142,6 +144,7 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.readerPaperColor = readerPaperColor
             trackingPDFView.readerPaperInverted = readerPaperInverted
             trackingPDFView.realtime = realtime
+            trackingPDFView.onReadingPositionChanged = onReadingPositionChanged
         }
 
         handleZoomCommand(pdfView, context: context)
@@ -154,6 +157,7 @@ struct PDFKitView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: PDFView, coordinator: Coordinator) {
         if let view = nsView as? TrackingPDFView {
+            if let position = view.readingViewport() { view.onReadingPositionChanged?(position) }
             view.isUpdatingFromSwiftUI = true
             view.prepareForDocumentChange()
             view.isUpdatingFromSwiftUI = false
@@ -198,6 +202,10 @@ struct PDFKitView: NSViewRepresentable {
         switch pageCommand.action {
         case .none:
             break
+
+        case .restore(let position):
+            (pdfView as? TrackingPDFView)?.restoreReadingViewport(position, for: document)
+            updatePageInfo(from: pdfView, context: context)
 
         case .goToPage:
             let targetIndex = pageCommand.pageNumber - 1
@@ -468,6 +476,7 @@ final class TrackingPDFView: PDFView {
     private var readerClickMonitor: Any?
     private lazy var imageInteraction = PDFImageInteraction(view: self)
     private var consumesReaderDrag = false
+    private var nearbyTextSelectionStart: (page: PDFPage, index: Int, point: CGPoint)?
     private var lastDrawingEvent: NSEvent?
     private var ignoresDrawingUntilMouseUp = false
     private var activeUnderlineDrag: (page: PDFPage, start: CGPoint, style: AnnotationStyle, tool: AnnotationTool)?
@@ -681,6 +690,8 @@ final class TrackingPDFView: PDFView {
     }
 
     func prepareForDocumentChange() {
+        nearbyTextSelectionStart = nil
+        readingPositionUpdate?.cancel()
         syncMarker?.removeFromSuperview()
         syncNotice?.removeFromSuperview()
         refreshShield?.removeFromSuperview()
@@ -783,6 +794,49 @@ final class TrackingPDFView: PDFView {
         guard let clip = internalScrollView?.contentView else { return bounds }
         let viewport = convert(clip.bounds, from: clip).intersection(bounds)
         return viewport.isEmpty || viewport.isNull ? bounds : viewport
+    }
+
+    var onReadingPositionChanged: ((PDFReadingPosition) -> Void)?
+    private var readingPositionUpdate: Task<Void, Never>?
+    private var isRestoringReadingViewport = false
+
+    func readingViewport() -> PDFReadingPosition? {
+        guard realtime == nil, !isRestoringReadingViewport, let document else { return nil }
+        let viewport = visiblePDFViewport
+        guard !viewport.isEmpty else { return nil }
+        let anchor = CGPoint(x: viewport.midX, y: viewportY(0.15, in: viewport))
+        guard let page = page(for: anchor, nearest: true) else { return nil }
+        let index = document.index(for: page)
+        guard index != NSNotFound else { return nil }
+        return PDFReadingPosition(pageNumber: index + 1, point: convert(anchor, to: page),
+                                  scale: autoScales ? nil : scaleFactor)
+    }
+
+    func restoreReadingViewport(_ position: PDFReadingPosition, for document: PDFDocument) {
+        guard self.document === document, position.pageNumber > 0,
+              let page = document.page(at: position.pageNumber - 1) else { return }
+        isRestoringReadingViewport = true
+        defer { isRestoringReadingViewport = false }
+        autoScales = position.scale == nil
+        if let scale = position.scale { scaleFactor = min(max(scale, minScaleFactor), maxScaleFactor) }
+        super.go(to: page)
+        layoutDocumentView()
+        layoutSubtreeIfNeeded()
+        let viewport = visiblePDFViewport
+        let anchor = CGPoint(x: viewport.midX, y: viewportY(0.15, in: viewport))
+        place(position.point, on: page, at: anchor, horizontally: true)
+    }
+
+    private func scheduleReadingPositionUpdate() {
+        guard !isUpdatingFromSwiftUI, !isRestoringReadingViewport, realtime == nil,
+              onReadingPositionChanged != nil, let document else { return }
+        readingPositionUpdate?.cancel()
+        readingPositionUpdate = Task { @MainActor [weak self, weak document] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, let document, self.document === document,
+                  let position = self.readingViewport() else { return }
+            self.onReadingPositionChanged?(position)
+        }
     }
 
     private func viewportY(_ fraction: CGFloat, in rect: CGRect) -> CGFloat {
@@ -1041,6 +1095,7 @@ final class TrackingPDFView: PDFView {
     override func mouseDown(with event: NSEvent) {
         translation?.dismiss()
         consumesReaderDrag = false
+        nearbyTextSelectionStart = nil
         if selectedAnnotationTool == .browse, currentSelection != nil,
            !pointIsInsideTextSelection(convert(event.locationInWindow, from: nil)) {
             clearSelection()
@@ -1091,7 +1146,13 @@ final class TrackingPDFView: PDFView {
             if let page = page(for: point, nearest: false) {
                 let location = convert(point, to: page)
                 if !pointIsSelectableText(location, on: page), page.annotation(at: location)?.type != "Link" {
-                    consumesReaderDrag = true
+                    if event.clickCount == 1,
+                       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                       let index = nearbyTextIndex(at: point, on: page) {
+                        nearbyTextSelectionStart = (page, index, point)
+                    } else {
+                        consumesReaderDrag = true
+                    }
                     window?.makeFirstResponder(self)
                     return
                 }
@@ -1129,6 +1190,13 @@ final class TrackingPDFView: PDFView {
 
     override func mouseDragged(with event: NSEvent) {
         guard !ignoresDrawingUntilMouseUp else { return }
+        if let start = nearbyTextSelectionStart {
+            let point = convert(event.locationInWindow, from: nil)
+            if hypot(point.x - start.point.x, point.y - start.point.y) >= 3 {
+                extendNearbyTextSelection(from: start, to: point)
+            }
+            return
+        }
         if imageInteraction.isDragging {
             imageInteraction.mouseDragged(to: convert(event.locationInWindow, from: nil))
             return
@@ -1171,6 +1239,10 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if nearbyTextSelectionStart != nil {
+            nearbyTextSelectionStart = nil
+            return
+        }
         if imageInteraction.isDragging {
             consumesReaderDrag = false
             imageInteraction.mouseUp(at: convert(event.locationInWindow, from: nil))
@@ -1912,6 +1984,7 @@ final class TrackingPDFView: PDFView {
     }
 
     @objc private func linkPreviewViewportDidChange() {
+        scheduleReadingPositionUpdate()
         refreshShield?.removeFromSuperview()
         hideLinkPreview()
         translation?.dismiss()
@@ -1962,11 +2035,48 @@ final class TrackingPDFView: PDFView {
     }
 
     private func pointIsSelectableText(_ point: CGPoint, on page: PDFPage) -> Bool {
-        guard let selection = page.selectionForWord(at: point) else {
-            return false
-        }
+        guard let word = page.selectionForWord(at: point) else { return false }
+        return word.bounds(for: page).contains(point)
+    }
 
-        return selection.bounds(for: page).insetBy(dx: -2, dy: -2).contains(point)
+    func nearbyTextIndex(at point: CGPoint, on page: PDFPage, horizontal: CGFloat = 18, vertical: CGFloat = 8) -> Int? {
+        let count = (page.string as NSString?)?.length ?? 0
+        let probe = CGRect(x: point.x - horizontal, y: point.y - vertical,
+                           width: 2 * horizontal, height: 2 * vertical)
+        guard let selection = page.selection(for: convert(probe, to: page)),
+              count > 0 else { return nil }
+        var closest: (index: Int, score: CGFloat)?
+        for i in 0..<selection.numberOfTextRanges(on: page) {
+            let range = selection.range(at: i, on: page)
+            guard range.location >= 0, range.location < count,
+                  range.length <= count - range.location else { continue }
+            for index in range.location..<NSMaxRange(range) {
+                // PDFKit's raw character boxes may omit synthetic line separators.
+                guard let glyph = page.selection(for: NSRange(location: index, length: 1)),
+                      glyph.string?.contains(where: { !$0.isWhitespace }) == true else { continue }
+                let rect = convert(glyph.bounds(for: page), from: page)
+                guard !rect.isEmpty else { continue }
+                let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
+                let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
+                guard dx <= horizontal, dy <= vertical else { continue }
+                let score = hypot(dx / horizontal, dy / vertical) + 0.01 * abs(rect.midY - point.y)
+                if score < (closest?.score ?? .infinity) { closest = (index, score) }
+            }
+        }
+        return closest?.index
+    }
+
+    private func extendNearbyTextSelection(from start: (page: PDFPage, index: Int, point: CGPoint), to point: CGPoint) {
+        guard let document, start.page.document === document,
+              let page = page(for: point, nearest: true),
+              let index = nearbyTextIndex(at: point, on: page, horizontal: 56, vertical: 18) else { return }
+        let startPageIndex = document.index(for: start.page)
+        let endPageIndex = document.index(for: page)
+        let forward = (startPageIndex, start.index) <= (endPageIndex, index)
+        let selection = forward
+            ? document.selection(from: start.page, atCharacterIndex: start.index, to: page, atCharacterIndex: index)
+            : document.selection(from: page, atCharacterIndex: index, to: start.page, atCharacterIndex: start.index)
+        if let selection { setCurrentSelection(selection, animate: false) }
     }
 
     func finishTextAnnotationEditing() {
@@ -4981,6 +5091,7 @@ struct PageCommand {
 enum PageAction {
     case none
     case goToPage
+    case restore(PDFReadingPosition)
 }
 
 struct SearchNavigationCommand {

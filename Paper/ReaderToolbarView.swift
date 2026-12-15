@@ -23,6 +23,7 @@ enum ReaderToolbarLayout {
 struct ReaderToolbarView: View {
     @Binding var selectedAnnotationTool: AnnotationTool
     @Binding var searchText: String
+    @Binding var searchMode: PDFSearchMode
     let dismissSignal: Int
     let dismissSearch: () -> Void
     let showsSearchField: Bool
@@ -126,6 +127,7 @@ struct ReaderToolbarView: View {
 
                     SearchFieldView(
                         searchText: $searchText,
+                        searchMode: $searchMode,
                         dismissSignal: dismissSignal
                     )
                         .frame(width: 214, height: 28)
@@ -269,15 +271,47 @@ private struct FitWidthIcon: Shape {
 
 private struct SearchFieldView: View {
     @Binding var searchText: String
+    @Binding var searchMode: PDFSearchMode
     let dismissSignal: Int
 
     @FocusState private var isSearchFocused: Bool
 
+    private static let modeIndicator: NSImage = {
+        let image = NSImage(size: NSSize(width: 12, height: 15), flipped: false) { rect in
+            let triangle = NSBezierPath()
+            triangle.move(to: NSPoint(x: rect.midX - 5.25, y: rect.midY + 2.25))
+            triangle.line(to: NSPoint(x: rect.midX + 5.25, y: rect.midY + 2.25))
+            triangle.line(to: NSPoint(x: rect.midX, y: rect.midY - 2.25))
+            triangle.close()
+            NSColor.secondaryLabelColor.withAlphaComponent(0.38).setFill()
+            triangle.fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }()
+
     var body: some View {
         HStack(spacing: 7) {
-            SearchMagnifierIcon()
-                .stroke(Color.primary.opacity(0.48), lineWidth: 1.4)
-                .frame(width: 14, height: 14)
+            HStack(spacing: 0) {
+                SearchMagnifierIcon()
+                    .stroke(Color.primary.opacity(0.48), lineWidth: 1.4)
+                    .frame(width: 14, height: 14)
+                Menu {
+                    Picker("搜索模式", selection: $searchMode) {
+                        ForEach(PDFSearchMode.allCases) { mode in Text(mode.title).tag(mode) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(nsImage: Self.modeIndicator)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("搜索模式")
+                .accessibilityValue(searchMode.title)
+                .help(searchMode.title)
+            }
 
             TextField("", text: $searchText)
                 .textFieldStyle(.plain)

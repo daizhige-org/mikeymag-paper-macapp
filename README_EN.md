@@ -8,10 +8,10 @@
 
 **Paper is a lightweight PDF reader for macOS.**
 
-- **Read and navigate:** tabs, full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
+- **Read and navigate:** tabs, exact and fuzzy full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
 - **Capture and translate:** copy or save a lasso selection as an image, recognize formulas with SimpleTeX, or translate selected text with Baidu Translate.
-- **View and present:** adjustable page colors, dark inversion, full-screen slides, and restoration of open tabs and reading positions.
+- **View and present:** adjustable page colors, dark inversion, full-screen slides, and restoration of open tabs and within-page reading positions.
 - **LaTeX:** refresh compiled PDFs in place, or use the VS Code extension with rtex for live LuaLaTeX previews and two-way source navigation.
 
 Requires macOS 14 or later on Apple silicon or Intel. See [Releases](../../releases) and the [LaTeX setup guide](Config/VSCodeSync/README.md).

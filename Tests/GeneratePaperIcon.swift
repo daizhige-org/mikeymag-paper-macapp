@@ -18,6 +18,23 @@ import UniformTypeIdentifiers
             context.addPath(CGPath(roundedRect: tile, cornerWidth: side * 0.18, cornerHeight: side * 0.18, transform: nil))
             context.fillPath()
 
+            context.saveGState()
+            context.addPath(CGPath(roundedRect: tile, cornerWidth: side * 0.18, cornerHeight: side * 0.18, transform: nil))
+            context.clip()
+            let stripes: [(top: CGFloat, thickness: CGFloat)] = [
+                (0.153, 0.023), (0.311, 0.025), (0.472, 0.025), (0.632, 0.024), (0.789, 0.022)
+            ]
+            for (top, thickness) in stripes {
+                let y = side * (1 - top)
+                let blue = side * thickness * 0.9
+                let yellow = side * thickness * 3 * 0.85
+                context.setFillColor(red: 0.820, green: 0.9025, blue: 0.96625, alpha: 1)
+                context.fill(CGRect(x: 0, y: y - blue, width: side, height: blue))
+                context.setFillColor(red: 1.0, green: 0.963, blue: 0.816, alpha: 1)
+                context.fill(CGRect(x: 0, y: y - blue - yellow, width: side, height: yellow))
+            }
+            context.restoreGState()
+
             let scale = side * (size <= 32 ? 0.76 : 0.72) / 359
             context.translateBy(x: side / 2 - 179.5 * scale, y: side / 2 + 48 * scale)
             context.scaleBy(x: scale, y: -1.2 * scale)

@@ -5,9 +5,16 @@
 
 import Foundation
 
+struct PDFReadingPosition: Codable, Equatable {
+    let pageNumber: Int
+    let point: CGPoint
+    let scale: CGFloat?
+}
+
 struct ReadingPositionStore {
     private let defaults: UserDefaults
     private let storageKey = "PDFReadingPositions"
+    private let viewportKey = "PDFReadingViewports"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -25,6 +32,23 @@ struct ReadingPositionStore {
         }
 
         return min(max(savedPageNumber, 1), maxPageCount)
+    }
+
+    func viewport(for identifier: String, maxPageCount: Int) -> PDFReadingPosition? {
+        guard let data = defaults.dictionary(forKey: viewportKey)?[identifier] as? Data,
+              let value = try? JSONDecoder().decode(PDFReadingPosition.self, from: data),
+              (1...max(1, maxPageCount)).contains(value.pageNumber), maxPageCount > 0,
+              value.point.x.isFinite, value.point.y.isFinite,
+              value.scale.map({ $0.isFinite && $0 > 0 }) ?? true else { return nil }
+        return value
+    }
+
+    func save(viewport: PDFReadingPosition, for identifier: String) {
+        guard let data = try? JSONEncoder().encode(viewport) else { return }
+        var positions = defaults.dictionary(forKey: viewportKey) ?? [:]
+        guard positions[identifier] as? Data != data else { return }
+        positions[identifier] = data
+        defaults.set(positions, forKey: viewportKey)
     }
 
     func save(pageNumber: Int, for identifier: String, maxPageCount: Int) {
