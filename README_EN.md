@@ -1,5 +1,3 @@
-<img src=".github/paper-striped-logo.png" alt="Paper 2.0 blue-and-yellow striped logo" width="96">
-
 # Paper
 
 [中文](README.md#中文) · [English](#english)
