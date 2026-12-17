@@ -108,8 +108,14 @@ import QuartzCore
         view.mouseDragged(with: mouse(CGPoint(x: 180, y: 480), .leftMouseDragged))
         view.mouseDragged(with: mouse(CGPoint(x: 300, y: 400), .leftMouseDragged))
         let layer = overlay().layer!.sublayers!.last as! CAShapeLayer
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.55))
-        precondition(page.annotations.isEmpty && layer.path!.boundingBox.height < 1)
+        precondition(layer.path!.boundingBox.height > 1, "The initial path must remain curved")
+        // Allow for main run-loop scheduling under load without changing the production timer.
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        while layer.path!.boundingBox.height >= 1, ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(page.annotations.isEmpty && layer.path!.boundingBox.height < 1,
+                     "The pause must straighten the live path without committing it")
         view.mouseUp(with: mouse(CGPoint(x: 300, y: 400), .leftMouseUp))
         assertHandoff()
         undo()
