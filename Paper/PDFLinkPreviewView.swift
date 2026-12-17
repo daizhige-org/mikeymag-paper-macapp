@@ -37,8 +37,8 @@ final class PDFLinkPreviewView: NSView {
     private func setUpView() {
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor
-        layer?.borderColor = NSColor.black.withAlphaComponent(0.18).cgColor
-        layer?.borderWidth = 1
+        layer?.borderColor = NSColor(white: 0.66, alpha: 1).cgColor
+        layer?.borderWidth = 2.5
         layer?.cornerRadius = 7
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.18

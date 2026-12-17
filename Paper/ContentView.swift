@@ -24,7 +24,7 @@ private struct OpenPDFTab: Identifiable {
     var sessionBookmark: Data? = nil
     var currentPageNumber: Int
     var totalPageCount: Int
-    var pageHistory: [Int]
+    var pageHistory: [PDFReadingPosition]
     var hasUnsavedChanges: Bool
     var favorites: [PDFPageFavorite]
 }
@@ -84,7 +84,7 @@ struct ContentView: View {
     @State private var currentPageNumber: Int = 0
     @State private var totalPageCount: Int = 0
 
-    @State private var pageHistory: [Int] = []
+    @State private var pageHistory: [PDFReadingPosition] = []
     @State private var selectedAnnotationTool: AnnotationTool = .browse
     @State private var penStyle: AnnotationStyle = .defaultPen
     @State private var penColorSlots: [NSColor] = AnnotationStyle.defaultPenColorSlots
@@ -301,8 +301,9 @@ struct ContentView: View {
                                         dismissSearchFocus()
                                     },
                                     onDocumentModified: { markPDFAsModified(document: document) },
-                                    onPageChanged: { previousPageNumber, currentPageNumber in
-                                        rememberPageChange(from: previousPageNumber, to: currentPageNumber)
+                                    onNavigationJump: { position in
+                                        pageHistory.append(position)
+                                        storeCurrentPDFTabState()
                                     },
                                     onRegionFavoriteCaptured: { snapshot, selection, completion in
                                         guard let tab = openPDFTabs.first(where: { $0.document === document }) else { return }
@@ -337,7 +338,7 @@ struct ContentView: View {
                                 }
                                 .overlay(alignment: .bottomLeading) {
                                     PageMemoryControlView(
-                                        rememberedPageNumber: pageHistory.last,
+                                        rememberedPageNumber: pageHistory.last?.pageNumber,
                                         jumpToRememberedPage: jumpToRememberedPage
                                     )
                                 }
@@ -1058,29 +1059,13 @@ struct ContentView: View {
     }
 
     private func jumpToRememberedPage() {
-        guard let targetPage = pageHistory.popLast(),
-              targetPage >= 1,
-              targetPage <= totalPageCount else {
+        while let position = pageHistory.popLast() {
+            guard position.pageNumber > 0, position.pageNumber <= totalPageCount else { continue }
+            storeCurrentPDFTabState(captureViewport: false)
+            sendPageCommand(.restore(position), pageNumber: position.pageNumber, recordsHistory: false)
             return
         }
-        storeCurrentPDFTabState()
-
-        sendPageCommand(
-            .goToPage,
-            pageNumber: targetPage,
-            recordsHistory: false
-        )
-    }
-
-    private func rememberPageChange(from previousPageNumber: Int, to currentPageNumber: Int) {
-        guard previousPageNumber != currentPageNumber,
-              previousPageNumber >= 1,
-              previousPageNumber <= totalPageCount else {
-            return
-        }
-
-        pageHistory.append(previousPageNumber)
-        storeCurrentPDFTabState()
+        storeCurrentPDFTabState(captureViewport: false)
     }
 
     private func saveDisplayedViewport() {

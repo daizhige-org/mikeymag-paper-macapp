@@ -29,7 +29,7 @@ struct PDFKitView: NSViewRepresentable {
     let searchSelections: [PDFSelection]
     let onPDFBrowseInteraction: () -> Void
     let onDocumentModified: () -> Void
-    let onPageChanged: (Int, Int) -> Void
+    let onNavigationJump: (PDFReadingPosition) -> Void
     var onRegionSelectionAction: ((PDFRegionSelectionAction, PDFRegionSelection) -> Void)? = nil
     var onRegionFavoriteCaptured: ((PDFRegionSnapshot, PDFRegionSelection, @escaping () -> Void) -> Void)? = nil
     var onOCRSettingsRequested: (() -> Void)? = nil
@@ -72,9 +72,12 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.onReadingPositionChanged = onReadingPositionChanged
         displaySession?.view = pdfView
         pdfView.configureOCRRecognition()
-        pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
+        pdfView.onNavigationJump = { [weak coordinator = context.coordinator, weak pdfView] position in
+            let document = pdfView?.document
+            let key = pdfView?.documentKey
             DispatchQueue.main.async {
-                context.coordinator.parent?.onPageChanged(previousPageNumber, currentPageNumber)
+                guard let parent = coordinator?.parent, parent.document === document, parent.documentKey == key else { return }
+                parent.onNavigationJump(position)
             }
         }
 
@@ -120,7 +123,6 @@ struct PDFKitView: NSViewRepresentable {
                 trackingView?.rebuildTrackedInkStrokes()
             }
             context.coordinator.lastSearchHighlightSignature = "document-changed"
-            updatePageInfo(from: pdfView, context: context)
         }
 
         if let trackingPDFView = pdfView as? TrackingPDFView {
@@ -147,6 +149,7 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.onReadingPositionChanged = onReadingPositionChanged
         }
 
+        if changedDocument { updatePageInfo(from: pdfView, context: context) }
         handleZoomCommand(pdfView, context: context)
         handlePageCommand(pdfView, context: context)
         handleSearchHighlights(pdfView, context: context)
@@ -265,33 +268,18 @@ struct PDFKitView: NSViewRepresentable {
         let bounds = selection.bounds(for: page)
         let destinationPoint = CGPoint(x: bounds.midX, y: bounds.midY)
         let destination = PDFDestination(page: page, at: destinationPoint)
-        pdfView.go(to: destination)
-        pdfView.setCurrentSelection(selection, animate: false)
-        pdfView.scrollSelectionToVisible(nil)
+        if let reader = pdfView as? TrackingPDFView {
+            reader.revealSearchSelection(selection, at: destination, on: page)
+        } else {
+            pdfView.go(to: destination)
+            pdfView.setCurrentSelection(selection, animate: false)
+            pdfView.scrollSelectionToVisible(nil)
+        }
         updatePageInfo(from: pdfView, context: context)
     }
 
     private func updatePageInfo(from pdfView: PDFView, context: Context) {
-        guard let document = pdfView.document else {
-            DispatchQueue.main.async {
-                self.currentPageNumber = 0
-                self.totalPageCount = 0
-            }
-            return
-        }
-
-        let total = document.pageCount
-
-        var current = 1
-        if let currentPage = pdfView.currentPage {
-            current = document.index(for: currentPage) + 1
-        }
-
-        DispatchQueue.main.async {
-            guard pdfView.document === document else { return }
-            self.currentPageNumber = current
-            self.totalPageCount = total
-        }
+        context.coordinator.schedulePageInfoUpdate(for: pdfView)
     }
 
     class Coordinator {
@@ -321,19 +309,21 @@ struct PDFKitView: NSViewRepresentable {
         }
 
         @objc private func pageChanged() {
-            guard let pdfView = pdfView,
-                  let document = pdfView.document,
-                  let currentPage = pdfView.currentPage else {
-                return
-            }
+            if let pdfView { schedulePageInfoUpdate(for: pdfView) }
+        }
 
-            let current = document.index(for: currentPage) + 1
-            let total = document.pageCount
+        func schedulePageInfoUpdate(for pdfView: PDFView) {
+            let document = pdfView.document
+            let key = (pdfView as? TrackingPDFView)?.documentKey
 
-            DispatchQueue.main.async {
-                guard pdfView.document === document else { return }
-                self.parent?.currentPageNumber = current
-                self.parent?.totalPageCount = total
+            DispatchQueue.main.async { [weak self, weak pdfView] in
+                guard let parent = self?.parent, let pdfView, pdfView.document === document,
+                      parent.document === document, parent.documentKey == key else { return }
+                let total = parent.document.pageCount
+                let index = pdfView.currentPage.map { parent.document.index(for: $0) } ?? NSNotFound
+                let current = index < total ? index + 1 : min(1, total)
+                if parent.totalPageCount != total { parent.totalPageCount = total }
+                if parent.currentPageNumber != current { parent.currentPageNumber = current }
             }
         }
 
@@ -348,7 +338,7 @@ final class TrackingPDFView: PDFView {
         true
     }
 
-    var onNavigationJump: ((Int, Int) -> Void)?
+    var onNavigationJump: ((PDFReadingPosition) -> Void)?
     var onDocumentModified: (() -> Void)?
     var onPDFBrowseInteraction: (() -> Void)?
     var onTextStyleChanged: ((TextBoxStyle) -> Void)?
@@ -473,6 +463,7 @@ final class TrackingPDFView: PDFView {
     private weak var syncMarker: SyncLocationMarker?
     private weak var syncNotice: NSTextField?
     private weak var refreshShield: PDFRefreshShield?
+    private var needsRestoredViewportRedraw = false
     private var readerClickMonitor: Any?
     private lazy var imageInteraction = PDFImageInteraction(view: self)
     private var consumesReaderDrag = false
@@ -613,12 +604,10 @@ final class TrackingPDFView: PDFView {
         imageInteraction.layout()
         layoutPaperTint()
         syncMarker?.position(in: self)
-        updateAnnotationDisplayResolution()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        updateAnnotationDisplayResolution()
         drawingOverlay?.layoutDrawing()
         regionSelection?.layoutSelection()
     }
@@ -633,18 +622,26 @@ final class TrackingPDFView: PDFView {
             regionOCR?.cancel()
             translation?.dismiss()
         } else {
-            readerClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            readerClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
                 guard let self, let window = self.window, event.window === window else { return event }
                 if event.type == .keyDown {
+                    if self.isCopyShortcut(event), self.hasReaderCopyFocus,
+                       self.copyPDFSelection(to: self.regionCopyPasteboard) { return nil }
                     guard self.isPasteShortcut(event), let point = self.pastePointer,
                           self.textAnnotations.hitTestEditor(at: point) == nil,
                           (window.firstResponder as? NSTextView)?.isFieldEditor != true else { return event }
                     return self.pasteClipboard(at: point) ? nil : event
                 }
+                if event.type == .scrollWheel,
+                   self.refreshShield?.superview == nil { return event }
                 let point = self.convert(event.locationInWindow, from: nil)
                 let hitsReader = window.contentView?.hitTest(event.locationInWindow).map {
                     $0 === self || $0.isDescendant(of: self)
                 } ?? false
+                if event.type == .scrollWheel {
+                    if hitsReader { self.refreshShield?.removeFromSuperview() }
+                    return event
+                }
                 if event.type == .leftMouseDown, hitsReader,
                    NSApp.isActive, window.isKeyWindow, self.selectedAnnotationTool == .browse,
                    event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
@@ -684,12 +681,12 @@ final class TrackingPDFView: PDFView {
             }
         }
         registerForDraggedTypes([PDFRegionSnapshot.pasteboardType, .png, .tiff])
-        updateAnnotationDisplayResolution()
         drawingOverlay?.layoutDrawing()
         regionSelection?.layoutSelection()
     }
 
     func prepareForDocumentChange() {
+        needsRestoredViewportRedraw = false
         nearbyTextSelectionStart = nil
         readingPositionUpdate?.cancel()
         syncMarker?.removeFromSuperview()
@@ -801,7 +798,12 @@ final class TrackingPDFView: PDFView {
     private var isRestoringReadingViewport = false
 
     func readingViewport() -> PDFReadingPosition? {
-        guard realtime == nil, !isRestoringReadingViewport, let document else { return nil }
+        guard realtime == nil, !isRestoringReadingViewport else { return nil }
+        return captureReadingViewport()
+    }
+
+    private func captureReadingViewport() -> PDFReadingPosition? {
+        guard let document else { return nil }
         let viewport = visiblePDFViewport
         guard !viewport.isEmpty else { return nil }
         let anchor = CGPoint(x: viewport.midX, y: viewportY(0.15, in: viewport))
@@ -817,6 +819,7 @@ final class TrackingPDFView: PDFView {
               let page = document.page(at: position.pageNumber - 1) else { return }
         isRestoringReadingViewport = true
         defer { isRestoringReadingViewport = false }
+        refreshShield?.removeFromSuperview()
         autoScales = position.scale == nil
         if let scale = position.scale { scaleFactor = min(max(scale, minScaleFactor), maxScaleFactor) }
         super.go(to: page)
@@ -825,6 +828,14 @@ final class TrackingPDFView: PDFView {
         let viewport = visiblePDFViewport
         let anchor = CGPoint(x: viewport.midX, y: viewportY(0.15, in: viewport))
         place(position.point, on: page, at: anchor, horizontally: true)
+        observeScrollViewForLinkPreviewDismissal()
+        invalidateVisiblePDF()
+        needsRestoredViewportRedraw = true
+    }
+
+    private func invalidateVisiblePDF() {
+        guard let clip = internalScrollView?.contentView, let documentView else { return }
+        documentView.setNeedsDisplay(documentView.convert(clip.bounds, from: clip).intersection(documentView.bounds))
     }
 
     private func scheduleReadingPositionUpdate() {
@@ -969,9 +980,40 @@ final class TrackingPDFView: PDFView {
         imageInteraction.endEditing()
         hideLinkPreview()
         translation?.dismiss()
-        performTrackedNavigation(to: destination.page) {
-            super.go(to: destination)
+        let page = resolvedLocalLinkPage(destination.page)
+        var target = destination
+        if let page, page !== destination.page {
+            target = PDFDestination(page: page, at: destination.point)
+            target.zoom = destination.zoom
         }
+        performTrackedNavigation(to: page) {
+            super.go(to: target)
+        }
+    }
+
+    override func perform(_ action: PDFAction) {
+        if let destination = (action as? PDFActionGoTo)?.destination,
+           resolvedLocalLinkPage(destination.page) != nil {
+            go(to: destination)
+        } else {
+            super.perform(action)
+        }
+    }
+
+    func revealSearchSelection(_ selection: PDFSelection, at destination: PDFDestination, on page: PDFPage) {
+        performTrackedNavigation(to: page) {
+            go(to: destination)
+            setCurrentSelection(selection, animate: false)
+            scrollSelectionToVisible(nil)
+        }
+    }
+
+    private func resolvedLocalLinkPage(_ page: PDFPage?) -> PDFPage? {
+        guard let page, let document else { return nil }
+        if page.document === document { return page }
+        guard let reference = page.pageRef, let source = document.page(at: 0)?.pageRef,
+              let sourceDocument = source.document, reference.document === sourceDocument else { return nil }
+        return reference.pageNumber > 0 ? document.page(at: reference.pageNumber - 1) : nil
     }
 
     override func resetCursorRects() {
@@ -1356,6 +1398,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        refreshShield?.removeFromSuperview()
         hideLinkPreview()
         translation?.dismiss()
         // Hit testing can route wheels here instead of to PDFKit's scroll view.
@@ -1396,11 +1439,35 @@ final class TrackingPDFView: PDFView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isCopyShortcut(event), hasReaderCopyFocus, copyPDFSelection(to: regionCopyPasteboard) { return true }
         let responder = window?.firstResponder as? NSView
         let readerHasFocus = responder === self || responder?.isDescendant(of: self) == true
         if isPasteShortcut(event), readerHasFocus, let point = pastePointer,
            textAnnotations.hitTestEditor(at: point) == nil, pasteClipboard(at: point) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    private var hasReaderCopyFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView,
+              !(responder is NSTextView), !(responder is NSControl) else { return false }
+        return responder === self || responder.isDescendant(of: self)
+    }
+
+    private func isCopyShortcut(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command &&
+        event.charactersIgnoringModifiers?.lowercased() == "c"
+    }
+
+    override func copy(_ sender: Any?) {
+        if !copyPDFSelection(to: regionCopyPasteboard) { super.copy(sender) }
+    }
+
+    @discardableResult func copyPDFSelection(to pasteboard: NSPasteboard) -> Bool {
+        guard selectedAnnotationTool == .browse, let selection = currentSelection else { return false }
+        let text = PDFSelectionText.plainText(from: selection)
+        guard !text.isEmpty else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 
     @objc func paste(_ sender: Any?) {
@@ -1546,8 +1613,8 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        let previousPageNumber = currentPageNumber
-        let targetPageNumber = pageNumber(for: targetPage)
+        let tracks = !suppressesNextNavigationHistory && targetPage != nil && targetPage?.document === document
+        let before = tracks ? captureReadingViewport() : nil
 
         isTrackingNavigation = true
         action()
@@ -1557,18 +1624,10 @@ final class TrackingPDFView: PDFView {
             suppressesNextNavigationHistory = false
         }
 
-        guard !suppressesNextNavigationHistory,
-              let previousPageNumber = previousPageNumber,
-              let targetPageNumber = targetPageNumber,
-              previousPageNumber != targetPageNumber else {
-            return
-        }
-
-        onNavigationJump?(previousPageNumber, targetPageNumber)
-    }
-
-    private var currentPageNumber: Int? {
-        pageNumber(for: currentPage)
+        guard let before, let after = captureReadingViewport(),
+              before.pageNumber != after.pageNumber || before.scale != after.scale ||
+              hypot(after.point.x - before.point.x, after.point.y - before.point.y) > 1 else { return }
+        onNavigationJump?(before)
     }
 
     private func pageNumber(for page: PDFPage?) -> Int? {
@@ -1577,7 +1636,8 @@ final class TrackingPDFView: PDFView {
             return nil
         }
 
-        return document.index(for: page) + 1
+        let index = document.index(for: page)
+        return index < document.pageCount ? index + 1 : nil
     }
 
     private func updateLinkPreview(with event: NSEvent) {
@@ -1675,8 +1735,7 @@ final class TrackingPDFView: PDFView {
         document: PDFDocument
     ) -> InternalLinkPreviewTarget? {
         if let destination = internalLinkDestination(for: annotation),
-           let destinationPage = destination.page,
-           document.index(for: destinationPage) != NSNotFound {
+           let destinationPage = resolvedLocalLinkPage(destination.page) {
             return internalLinkPreviewTarget(
                 destination: destination,
                 page: destinationPage,
@@ -1986,6 +2045,11 @@ final class TrackingPDFView: PDFView {
     @objc private func linkPreviewViewportDidChange() {
         scheduleReadingPositionUpdate()
         refreshShield?.removeFromSuperview()
+        if needsRestoredViewportRedraw, !isRestoringReadingViewport {
+            // Invalidate after the clip moves, so newly exposed tiles are included.
+            needsRestoredViewportRedraw = false
+            invalidateVisiblePDF()
+        }
         hideLinkPreview()
         translation?.dismiss()
         textAnnotations.layoutEditor()
@@ -1994,7 +2058,6 @@ final class TrackingPDFView: PDFView {
         imageInteraction.layout()
         layoutPaperTint()
         syncMarker?.position(in: self)
-        updateAnnotationDisplayResolution()
     }
 
     private func suppressPDFToolTips(in view: NSView) {
@@ -2103,10 +2166,6 @@ final class TrackingPDFView: PDFView {
 
     func commitTextAnnotationPresentation(_ annotation: PaperTextAnnotation, host: NSView, editor: NSTextView) {
         annotationOverlay().commitText(annotation, host: host, editor: editor)
-    }
-
-    private func updateAnnotationDisplayResolution() {
-        if let documentView { AnnotationDisplayResolution.update(in: documentView) }
     }
 
     private func annotationOverlay() -> AnnotationDrawingOverlay {

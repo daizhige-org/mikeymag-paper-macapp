@@ -111,62 +111,6 @@ import QuartzCore
         assertPresentationResolution(minimumCount: 3)
         window.orderOut(nil)
 
-        // Exercise Retina density independently of which screen a test window is on.
-        let densityWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200),
-            styleMask: [], backing: .buffered, defer: false)
-        let densityView = DensityTestView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
-        densityWindow.contentView = densityView
-        densityView.wantsLayer = true
-        let drawing = DensityProbeLayer()
-        drawing.bounds = CGRect(x: 0, y: 0, width: 40, height: 20)
-        densityView.layer!.addSublayer(drawing)
-        let tiled = CATiledLayer()
-        tiled.contentsScale = 7
-        densityView.layer!.addSublayer(tiled)
-        let imageLayer = DensityProbeLayer()
-        let bitmap = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        imageLayer.contents = bitmap.makeImage()!
-        imageLayer.contentsScale = 7
-        densityView.layer!.addSublayer(imageLayer)
-        for backing in [1.0, 2.0] {
-            densityView.simulatedBackingScale = backing
-            for zoom in [0.6, 1.35, 3.0] {
-                drawing.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2).scaledBy(x: zoom, y: zoom))
-                AnnotationDisplayResolution.update(in: densityView)
-                let expected = zoom * backing
-                precondition(abs(drawing.contentsScale - expected) < 0.001)
-                drawing.displayIfNeeded()
-                precondition(abs(drawing.lastContextScale - expected) < 0.001,
-                             "Drawing context must actually contain the requested device pixel density")
-                let draws = drawing.drawCount
-                AnnotationDisplayResolution.update(in: densityView)
-                drawing.displayIfNeeded()
-                precondition(drawing.drawCount == draws, "Unchanged density must not trigger continuous repaint")
-                precondition(tiled.contentsScale == 7 && imageLayer.contentsScale == 7,
-                             "PDF tile/image caches must remain managed by their existing renderer")
-            }
-        }
-        print("PASS: finalized pen/highlighter/text resolution, hidden native effects, zoom and rotation, save/reopen, 1x/2x display pixels, real drawing contexts and no repeated repaint")
-    }
-}
-
-private final class DensityTestView: NSView {
-    var simulatedBackingScale: CGFloat = 1
-    override func convertToBacking(_ point: NSPoint) -> NSPoint {
-        CGPoint(x: point.x * simulatedBackingScale, y: point.y * simulatedBackingScale)
-    }
-}
-
-private final class DensityProbeLayer: CALayer {
-    var lastContextScale: CGFloat = 0
-    var drawCount = 0
-    override func draw(in context: CGContext) {
-        lastContextScale = hypot(context.ctm.a, context.ctm.b)
-        drawCount += 1
-        context.setStrokeColor(NSColor.black.cgColor)
-        context.move(to: CGPoint(x: 2, y: 2))
-        context.addLine(to: CGPoint(x: 38, y: 18))
-        context.strokePath()
+        print("PASS: finalized pen/highlighter/text presentation density, hidden native effects, zoom and rotation, and save/reopen")
     }
 }

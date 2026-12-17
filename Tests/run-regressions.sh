@@ -4,7 +4,6 @@ cd "$(dirname "$0")/.."
 output="$(mktemp -d /tmp/Paper-regressions.XXXXXX)"
 sources=(
     Paper/AnnotationTool.swift
-    Paper/AnnotationDisplayResolution.swift
     Paper/AnnotationDrawingOverlay.swift
     Paper/TextAnnotationPresentation.swift
     Paper/TextAnnotation.swift
@@ -12,6 +11,7 @@ sources=(
     Paper/PDFLinkPreviewView.swift
     Paper/PDFDisplaySession.swift
     Paper/PDFTextSearch.swift
+    Paper/PDFSelectionText.swift
     Paper/ReadingPositionStore.swift
     Paper/TeXPreview.swift
     Paper/PDFDocumentStore.swift
@@ -37,7 +37,7 @@ sources=(
 if [ "$#" -eq 0 ]; then
     node Tests/TeXExtensionRegression.cjs
     set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
-        PDFReadingInteractionRegression AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
+        PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
         MathAnnotationRegression MathLayoutRegression
 fi
