@@ -6,6 +6,8 @@
 
 **Paper is a lightweight PDF reader for macOS.**
 
+[Feature guide (English)](docs/features.en.md) · [功能介绍（中文）](docs/features.zh-CN.md)
+
 - **Read and navigate:** tabs, exact and fuzzy full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
 - **Capture and translate:** copy or save a lasso selection as an image, recognize formulas with SimpleTeX, or translate selected text with Baidu Translate.

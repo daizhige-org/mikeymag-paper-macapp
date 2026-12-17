@@ -6,6 +6,8 @@
 
 **Paper 是一款 macOS 上的轻量级 PDF 阅读器。**
 
+[功能介绍（中文）](docs/features.zh-CN.md) · [Feature guide (English)](docs/features.en.md)
+
 - **阅读与查找**：多标签、精确与模糊全文搜索、书签、页面收藏、页码跳转与返回、文内链接悬停预览。
 - **批注**：笔、荧光笔、橡皮和文本框；支持几何图形、停笔拉直、Markdown 与 TeX 公式、图片粘贴和撤销。
 - **套索与翻译**：框选区域可复制或收藏为图片，也可接入 SimpleTeX 识别公式；选中文字可调用百度翻译。
@@ -37,6 +39,8 @@
 ## English
 
 **Paper is a lightweight PDF reader for macOS.**
+
+[Feature guide (English)](docs/features.en.md) · [功能介绍（中文）](docs/features.zh-CN.md)
 
 - **Read and navigate:** tabs, exact and fuzzy full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
