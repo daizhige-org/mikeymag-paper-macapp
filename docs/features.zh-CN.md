@@ -4,7 +4,7 @@
 
 **Paper 是一款源码公开的 macOS 轻量级 PDF 阅读器。** 当前版本安装后不超过 15 MB，响应迅速，运行稳定。
 
-源码：[GitHub · mikeymag/Paper](https://github.com/mikeymag/Paper)。目前已更新到 [3.1](https://github.com/mikeymag/Paper/releases/tag/paper-v3.1.0)，后续还会持续更新，欢迎使用并提出意见。
+源码：[GitHub · daizhige-org/mikeymag-paper-macapp](https://github.com/daizhige-org/mikeymag-paper-macapp)，fork 自 [mikeymag/Paper](https://github.com/mikeymag/Paper)。安装包见 [Releases](https://github.com/daizhige-org/mikeymag-paper-macapp/releases)，欢迎使用并提出意见。
 
 可同时打开多份 PDF，在顶部切换标签；重启后恢复打开的标签和阅读位置。
 
@@ -34,7 +34,7 @@
 
 ![定理正文中的公式被套索选中，显示复制、识别、收藏菜单][ocr]
 
-**翻译**：选中文本，右键点击「翻译」。配置外部翻译 API 后，译文会直接显示在原文旁。目前支持**百度翻译**，后续会加入其他服务。
+**翻译**：选中文本，右键点击「翻译」。配置外部翻译 API 后，译文会直接显示在原文旁。目前支持**百度翻译**，上游计划加入其他服务。
 
 ![选中的英文证明段落和实际返回的百度译文][translate]
 
@@ -55,9 +55,9 @@
 - **普通预览**：打开 LaTeX 编译生成的 PDF。每次编译完成后，Paper 会在原标签页自动刷新，无需实时预览插件。
 - **实时预览**：编辑 LuaLaTeX 源码时，无需先保存即可查看更新后的页面；支持源码与 PDF 双向跳转。
 
-**实时预览依赖仍处于高度实验阶段的 rtex，稳定性有限，可能失效。后续会持续更新，不影响普通预览。**
+**实时预览依赖仍处于高度实验阶段的 rtex，稳定性有限，可能失效，但不影响普通预览。**
 
-安装与配置见 [GitHub 仓库主页](https://github.com/mikeymag/Paper)。
+安装与配置见 [GitHub 仓库主页](https://github.com/daizhige-org/mikeymag-paper-macapp)。
 
 [interface]: images/interface.jpg
 [link]: images/link.jpg
