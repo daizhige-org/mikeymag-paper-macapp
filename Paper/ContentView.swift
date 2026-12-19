@@ -27,6 +27,20 @@ private struct OpenPDFTab: Identifiable {
     var pageHistory: [PDFReadingPosition]
     var hasUnsavedChanges: Bool
     var favorites: [PDFPageFavorite]
+
+    /// The reader shows a PDF made from this file. Never write that PDF back over the DjVu file.
+    var isDjVu: Bool { realtime == nil && DjVuDocument.matches(url) }
+}
+
+/// A DjVu file that is waiting to be converted, or is being converted now.
+private struct PendingDjVu: Identifiable {
+    let id: String
+    let url: URL
+    var access: PDFFileAccess
+    var savedPage: Int?
+    var bookmark: Data?
+    /// Show the tab when it is ready. Off for background tabs restored from the last session.
+    var selects: Bool
 }
 
 private struct PDFSearchMatch: Identifiable {
@@ -62,6 +76,7 @@ struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
     private let annotationSettingsStore = AnnotationSettingsStore()
     private let pageFavoriteStore = PDFPageFavoriteStore()
+    private let recentFileStore = RecentFileStore()
     private let maximumOpenPDFTabCount = 16
     @StateObject private var regionLibrary = RegionFavoriteLibrary.shared
     @State private var selectedFavoriteKind: ReaderFavoriteKind = .pages
@@ -143,6 +158,12 @@ struct ContentView: View {
     @State private var restoredSession = false
     @State private var isSavingPDF = false
     @State private var sessionBeforeQuit: ReaderSession?
+    @State private var pendingDjVu: [PendingDjVu] = []
+    @State private var djvuPercent = 0
+    @State private var recentFiles = RecentFileStore().load()
+    @State private var djvuTask: Task<Void, Never>?
+    /// Tab order from the last session, because DjVu tabs arrive later than the others.
+    @State private var restoredTabOrder: [String: Int] = [:]
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -392,6 +413,12 @@ struct ContentView: View {
                 .offset(x: ReaderToolbarLayout.toolCenter(for: geometry.size.width) - geometry.size.width / 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if let item = pendingDjVu.first {
+                    DjVuOpeningView(filename: item.url.lastPathComponent, percent: djvuPercent,
+                                    waitingCount: pendingDjVu.count - 1, cancel: cancelCurrentDjVu)
+                }
+            }
             }
         }
         .frame(minWidth: 800, minHeight: 600)
@@ -399,6 +426,7 @@ struct ContentView: View {
 
     var body: some View {
         readerLayout
+        .onChange(of: fileMenuState, initial: true) { _, state in ReaderFileMenu.shared.state = state }
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
             storeCurrentPDFTabState(captureViewport: false)
@@ -424,21 +452,19 @@ struct ContentView: View {
             scheduleSearchResultScrollRestoration()
         }
         .background { ReaderWindowCloseBridge(requestClose: requestQuitApplication) }
-        .focusedSceneValue(\.readerFileActions, ReaderFileActions(
-            open: requestOpenPDF, save: saveCurrentPDFFromToolbarMenu,
-            saveAs: saveCurrentPDFAsFromToolbarMenu, canSave: pdfDocument != nil && !isSavingPDF
-        ))
         .onAppear {
             restoreReaderSession()
             AppLifecycleCoordinator.shouldCancelTermination = {
                 handleAppTerminationRequest()
             }
             AppLifecycleCoordinator.onOpenFiles = openExternalFiles
+            ReaderFileMenu.shared.actions = fileMenuActions
             realtimeBridge.start(receive: receiveRealtimeFrame, disconnect: disconnectRealtime)
         }
         .onDisappear {
             AppLifecycleCoordinator.shouldCancelTermination = nil
             AppLifecycleCoordinator.onOpenFiles = nil
+            ReaderFileMenu.shared.actions = nil
             realtimeBridge.stop()
             openPDFTabs.forEach { $0.livePreview?.stop() }
             presentation.close()
@@ -498,6 +524,47 @@ struct ContentView: View {
         return min(max(width, minimumWidth), maximumWidth)
     }
 
+    private var fileMenuState: ReaderFileMenu.State {
+        let tab = openPDFTabs.first { $0.id == selectedPDFTabID }
+        return ReaderFileMenu.State(isBusy: isSavingPDF || pendingCloseAction != nil, hasTab: tab != nil,
+                                    isDjVu: tab?.isDjVu == true, isLivePreview: tab?.realtime != nil,
+                                    recentFiles: recentFiles)
+    }
+
+    private var fileMenuActions: ReaderFileMenu.Actions {
+        ReaderFileMenu.Actions(
+            open: requestOpenPDF,
+            openRecent: { entry in
+                finishCurrentTextAnnotationEditing()
+                let url = ReaderSession.Tab(path: entry.path, page: 1, bookmark: entry.bookmark).resolve()
+                openPDF(at: url, access: PDFFileAccess([url]))
+            },
+            clearRecent: {
+                recentFiles = []
+                recentFileStore.save([])
+            },
+            closeTabOrWindow: closeFrontTabOrWindow,
+            save: saveCurrentPDFFromToolbarMenu,
+            saveAs: saveCurrentPDFAsFromToolbarMenu,
+            rename: { if let id = selectedPDFTabID { requestRenamePDFTab(id) } },
+            revealInFinder: { if let id = selectedPDFTabID { revealPDFTabInFinder(id) } })
+    }
+
+    private func closeFrontTabOrWindow() {
+        let front = NSApp.keyWindow
+        if let reader = displaySession.view?.window, let front, front !== reader {
+            front.performClose(nil) // for example a favorite preview
+        } else if let id = selectedPDFTabID {
+            requestClosePDFTab(id)
+        } else {
+            front?.performClose(nil)
+        }
+    }
+
+    private func noteRecentFile(_ url: URL) {
+        recentFiles = recentFileStore.adding(url, to: recentFiles)
+    }
+
     private func requestOpenPDF() {
         dismissSearchFocus()
         finishCurrentTextAnnotationEditing()
@@ -508,6 +575,10 @@ struct ContentView: View {
         guard !isSavingPDF, let id = selectedPDFTabID, let document = pdfDocument else { return }
         finishAnnotationEdits(for: document)
         storeCurrentPDFTabState()
+        if let tab = openPDFTabs.first(where: { $0.id == id }), tab.isDjVu {
+            if tab.hasUnsavedChanges { Task { await saveDjVuTabAsPDF(id) } }
+            return
+        }
         afterRendering(document) { _ = savePDFTabChanges(id) }
     }
 
@@ -520,6 +591,10 @@ struct ContentView: View {
         guard !isSavingPDF, let tab = openPDFTabs.first(where: { $0.id == tabID }) else { return }
         finishAnnotationEdits(for: tab.document)
         storeCurrentPDFTabState()
+        if tab.isDjVu {
+            Task { await saveDjVuTabAsPDF(tabID) }
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
@@ -547,6 +622,82 @@ struct ContentView: View {
             let targetIdentifier = readingPositionStore.identifier(for: targetURL)
             pageFavoriteStore.save(favorites: tab.favorites, for: targetIdentifier, maxPageCount: tab.totalPageCount)
         }
+    }
+
+    /// Saves a DjVu tab as a new PDF and moves the tab to that PDF. Returns the new tab ID, or nil if nothing was saved.
+    @discardableResult
+    private func saveDjVuTabAsPDF(_ tabID: String) async -> String? {
+        guard !isSavingPDF, let document = openPDFTabs.first(where: { $0.id == tabID })?.document else { return nil }
+        isSavingPDF = true
+        defer { isSavingPDF = false }
+        finishAnnotationEdits(for: document)
+        await FinalTextRendering.wait(for: document)
+        guard let source = openPDFTabs.first(where: { $0.id == tabID })?.url else { return nil }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.message = "DjVu 文件不能写入批注，请保存为 PDF。原文件不会改动。"
+        panel.nameFieldStringValue = defaultPDFFilename(forDjVu: source)
+        panel.directoryURL = source.deletingLastPathComponent()
+        let response: NSApplication.ModalResponse
+        if let window = displaySession.view?.window ?? NSApp.mainWindow {
+            response = await panel.beginSheetModal(for: window)
+        } else {
+            response = await panel.begin()
+        }
+        guard response == .OK, let target = panel.url else { return nil }
+
+        let newID = readingPositionStore.identifier(for: target)
+        guard !DjVuDocument.matches(target), !openPDFTabs.contains(where: {
+            $0.id == newID || $0.url.resolvingSymlinksInPath() == target.resolvingSymlinksInPath()
+        }) else {
+            fileError = FileError(title: "无法保存 PDF", message: "\(target.lastPathComponent) 已在另一个标签中打开，请换一个名称。")
+            return nil
+        }
+        let access = PDFFileAccess([target])
+        do {
+            try PDFDocumentStore.write(document, to: target)
+        } catch {
+            showSaveError(error, for: target)
+            return nil
+        }
+        if selectedPDFTabID == tabID { storeCurrentPDFTabState() }
+        guard let index = openPDFTabs.firstIndex(where: { $0.id == tabID }) else { return nil }
+
+        let tab = openPDFTabs[index]
+        pageFavoriteStore.save(favorites: tab.favorites, for: newID, maxPageCount: tab.totalPageCount)
+        readingPositionStore.save(pageNumber: tab.currentPageNumber, for: newID, maxPageCount: tab.totalPageCount)
+        if let position = readingPositionStore.viewport(for: tabID, maxPageCount: tab.totalPageCount) {
+            readingPositionStore.save(viewport: position, for: newID)
+        }
+        regionLibrary.registerDocument(target)
+        noteRecentFile(target)
+        openPDFTabs[index].id = newID
+        openPDFTabs[index].url = target
+        openPDFTabs[index].access = access
+        openPDFTabs[index].sessionBookmark = ReaderSession.Tab.bookmark(for: target)
+        openPDFTabs[index].hasUnsavedChanges = false
+        openPDFTabs[index].livePreview = makeLivePreview(for: target, revision: PDFFileRevision(url: target))
+        if selectedPDFTabID == tabID {
+            selectedPDFTabID = newID
+            currentPDFIdentifier = newID
+            currentPDFURL = target
+        }
+        if let session = sessionBeforeQuit {
+            // The session was recorded before the question about saving, so it still names the DjVu file.
+            sessionBeforeQuit = ReaderSession(tabs: session.tabs.map {
+                $0.path == source.path
+                    ? ReaderSession.Tab(path: target.path, page: $0.page, bookmark: openPDFTabs[index].sessionBookmark) : $0
+            }, selectedPath: session.selectedPath == source.path ? target.path : session.selectedPath)
+        }
+        return newID
+    }
+
+    private func defaultPDFFilename(forDjVu url: URL) -> String {
+        let pdf = url.deletingPathExtension().appendingPathExtension("pdf")
+        return FileManager.default.fileExists(atPath: pdf.path) ? defaultSaveAsFilename(for: pdf) : pdf.lastPathComponent
     }
 
     private func defaultSaveAsFilename(for url: URL) -> String {
@@ -614,7 +765,7 @@ struct ContentView: View {
 
     private func presentOpenPDFPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
+        panel.allowedContentTypes = [.pdf] + DjVuDocument.fileExtensions.compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -634,15 +785,33 @@ struct ContentView: View {
 
     private func openExternalFiles(_ urls: [URL]) {
         let access = PDFFileAccess(urls)
-        for url in urls where url.pathExtension.lowercased() == "pdf" {
+        for url in urls where url.pathExtension.lowercased() == "pdf" || DjVuDocument.matches(url) {
             openPDF(at: url, access: access)
         }
     }
 
     private var sessionRecord: ReaderSession {
-        ReaderSession(tabs: openPDFTabs.filter { $0.realtime == nil }.map {
-            ReaderSession.Tab(path: $0.url.path, page: $0.currentPageNumber, bookmark: $0.sessionBookmark)
-        }, selectedPath: openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.url.path)
+        var tabs = openPDFTabs.filter { $0.realtime == nil }.map {
+            (id: $0.id, tab: ReaderSession.Tab(path: $0.url.path, page: $0.currentPageNumber, bookmark: $0.sessionBookmark))
+        }
+        // Files still being converted belong to the session too, or quitting now would lose them.
+        for item in pendingDjVu {
+            tabs.insert((item.id, ReaderSession.Tab(path: item.url.path, page: item.savedPage ?? savedPageNumber(for: item.id),
+                                                    bookmark: item.bookmark)),
+                        at: restoredIndex(for: item.id, among: tabs.map(\.id)))
+        }
+        let selected = pendingDjVu.last(where: \.selects)?.url
+            ?? openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.url
+        return ReaderSession(tabs: tabs.map(\.tab), selectedPath: selected?.path)
+    }
+
+    private func savedPageNumber(for id: String) -> Int {
+        readingPositionStore.pageNumber(for: id, maxPageCount: .max) ?? 1
+    }
+
+    private func restoredIndex(for id: String, among ids: [String]) -> Int {
+        guard let order = restoredTabOrder[id] else { return ids.count }
+        return ids.firstIndex { (restoredTabOrder[$0] ?? -1) > order } ?? ids.count
     }
 
     private func restoreReaderSession() {
@@ -650,11 +819,17 @@ struct ContentView: View {
         restoredSession = true
         guard let record = ReaderSession.load() else { return }
         var previousSelection: String?
-        for item in record.tabs.prefix(maximumOpenPDFTabCount) {
+        for (order, item) in record.tabs.prefix(maximumOpenPDFTabCount).enumerated() {
             let url = item.resolve()
             let access = PDFFileAccess([url])
-            guard FileManager.default.isReadableFile(atPath: url.path),
-                  let tab = makePDFTab(at: url, access: access, savedPage: item.page, bookmark: item.bookmark) else { continue }
+            guard FileManager.default.isReadableFile(atPath: url.path) else { continue }
+            restoredTabOrder[readingPositionStore.identifier(for: url)] = order
+            if DjVuDocument.matches(url) {
+                queueDjVu(PendingDjVu(id: readingPositionStore.identifier(for: url), url: url, access: access,
+                                      savedPage: item.page, bookmark: item.bookmark, selects: item.path == record.selectedPath))
+                continue
+            }
+            guard let tab = makePDFTab(at: url, access: access, savedPage: item.page, bookmark: item.bookmark) else { continue }
             if !openPDFTabs.contains(where: { $0.id == tab.id }) { openPDFTabs.append(tab) }
             if item.path == record.selectedPath { previousSelection = tab.id }
         }
@@ -676,6 +851,10 @@ struct ContentView: View {
             switchToPDFTab(openPDFTabs[index].id)
             return
         }
+        if DjVuDocument.matches(url) {
+            queueDjVu(PendingDjVu(id: id, url: url, access: access, selects: true))
+            return
+        }
         guard let tab = makePDFTab(at: url, access: access) else {
             if let view = displaySession.view {
                 view.showSyncNotice("无法打开 PDF，请在编译结束后重试")
@@ -685,6 +864,77 @@ struct ContentView: View {
             return
         }
         addPDFTab(tab)
+    }
+
+    private func queueDjVu(_ item: PendingDjVu) {
+        if let index = pendingDjVu.firstIndex(where: { $0.id == item.id }) {
+            pendingDjVu[index].access = item.access
+            pendingDjVu[index].selects = pendingDjVu[index].selects || item.selects
+        } else if item.selects, let index = pendingDjVu.indices.dropFirst().first(where: { !pendingDjVu[$0].selects }) {
+            // Files the reader is waiting for go before background tabs.
+            pendingDjVu.insert(item, at: index)
+        } else {
+            pendingDjVu.append(item)
+        }
+        openNextDjVu()
+    }
+
+    /// Converts one file at a time: a large book already uses all cores and much memory.
+    private func openNextDjVu() {
+        guard djvuTask == nil, let item = pendingDjVu.first else { return }
+        djvuPercent = 0
+        djvuTask = Task { @MainActor in
+            do {
+                let result = try await DjVuDocument.convert(item.url) { percent in
+                    Task { @MainActor in
+                        if pendingDjVu.first?.id == item.id { djvuPercent = max(djvuPercent, percent) }
+                    }
+                }
+                // Do not change tabs under a save or close question.
+                while pendingCloseAction != nil || isSavingPDF { try await Task.sleep(for: .milliseconds(150)) }
+                guard let document = PDFDocument(data: result.pdf), document.pageCount > 0 else {
+                    throw DjVuDocument.ConversionError.unreadable
+                }
+                finishDjVu(item.id, document: document, failedPageCount: result.failedPageCount)
+            } catch is CancellationError {
+                pendingDjVu.removeAll { $0.id == item.id }
+            } catch {
+                pendingDjVu.removeAll { $0.id == item.id }
+                fileError = FileError(title: "无法打开 DjVu", message: "\(item.url.lastPathComponent)\n\(error.localizedDescription)")
+            }
+            djvuTask = nil
+            openNextDjVu()
+        }
+    }
+
+    private func finishDjVu(_ id: String, document: PDFDocument, failedPageCount: Int) {
+        // Read the item again: the reader may have asked for a background tab meanwhile.
+        guard let index = pendingDjVu.firstIndex(where: { $0.id == id }) else { return }
+        let item = pendingDjVu.remove(at: index)
+        let page = item.savedPage ?? savedPageNumber(for: id)
+        let tab = OpenPDFTab(id: id, url: item.url, document: document, access: item.access,
+                             sessionBookmark: ReaderSession.Tab.bookmark(for: item.url) ?? item.bookmark,
+                             currentPageNumber: min(max(1, page), document.pageCount), totalPageCount: document.pageCount,
+                             pageHistory: [], hasUnsavedChanges: false,
+                             favorites: pageFavoriteStore.favorites(for: id, maxPageCount: document.pageCount))
+        if restoredTabOrder[id] != nil, openPDFTabs.count < maximumOpenPDFTabCount {
+            openPDFTabs.insert(tab, at: restoredIndex(for: id, among: openPDFTabs.map(\.id)))
+            if item.selects || selectedPDFTabID == nil {
+                if let document = pdfDocument { finishAnnotationEdits(for: document) }
+                storeCurrentPDFTabState()
+                loadPDFTab(tab)
+            }
+        } else if item.selects {
+            addPDFTab(tab)
+        }
+        if failedPageCount > 0 {
+            fileError = FileError(title: "部分页面无法读取",
+                                  message: "\(item.url.lastPathComponent) 已损坏，\(document.pageCount) 页中有 \(failedPageCount) 页空白或不完整。")
+        }
+    }
+
+    private func cancelCurrentDjVu() {
+        djvuTask?.cancel()
     }
 
     private func makePDFTab(at url: URL, access: PDFFileAccess,
@@ -728,6 +978,7 @@ struct ContentView: View {
         guard pendingCloseAction == nil else { return }
         if let document = pdfDocument { finishAnnotationEdits(for: document) }
         storeCurrentPDFTabState()
+        if newTab.realtime == nil { noteRecentFile(newTab.url) }
 
         guard openPDFTabs.count >= maximumOpenPDFTabCount,
               let oldestTab = openPDFTabs.first else {
@@ -949,7 +1200,8 @@ struct ContentView: View {
         openPDFTabs[index].url = newURL
         openPDFTabs[index].sessionBookmark = ReaderSession.Tab.bookmark(for: newURL)
         openPDFTabs[index].livePreview?.stop()
-        openPDFTabs[index].livePreview = makeLivePreview(for: newURL, revision: PDFFileRevision(url: newURL))
+        openPDFTabs[index].livePreview = openPDFTabs[index].isDjVu
+            ? nil : makeLivePreview(for: newURL, revision: PDFFileRevision(url: newURL))
 
         if selectedPDFTabID == renamingPDFTabID {
             selectedPDFTabID = newIdentifier
@@ -1150,6 +1402,12 @@ struct ContentView: View {
 
     private func markFavoritesAsModified() {
         guard let document = pdfDocument else { return }
+        if let tab = openPDFTabs.first(where: { $0.id == selectedPDFTabID }), tab.isDjVu {
+            // Favorites live outside the document, so they need no new PDF.
+            pageFavoriteStore.save(favorites: pageFavorites, for: tab.id, maxPageCount: tab.totalPageCount)
+            storeCurrentPDFTabState()
+            return
+        }
         markPDFAsModified(document: document)
         storeCurrentPDFTabState()
     }
@@ -1181,6 +1439,21 @@ struct ContentView: View {
         case .closePDFTab(let id): target = id
         case .replaceOldestTabForNewPDF: target = pendingTabLimitOldestTabID
         case .quitApp: target = pendingQuitTabIDs.first
+        }
+        if let target, let tab = openPDFTabs.first(where: { $0.id == target }), tab.isDjVu {
+            Task {
+                guard let newID = await saveDjVuTabAsPDF(target) else { cancelPendingClose(); return }
+                // The tab now has the ID of the new PDF.
+                var next = action
+                switch action {
+                case .closePDFTab: next = .closePDFTab(newID)
+                case .replaceOldestTabForNewPDF: pendingTabLimitOldestTabID = newID
+                case .quitApp: if !pendingQuitTabIDs.isEmpty { pendingQuitTabIDs[0] = newID }
+                }
+                pendingCloseAction = next
+                completePendingClose(next, saving: true)
+            }
+            return
         }
         if let doc = openPDFTabs.first(where: { $0.id == target })?.document {
             finishAnnotationEdits(for: doc)
@@ -1247,6 +1520,7 @@ struct ContentView: View {
         let tab = openPDFTabs[index]
         guard tab.realtime == nil else { return false }
         guard tab.hasUnsavedChanges else { return true }
+        guard !tab.isDjVu else { return false }
         do {
             try withExtendedLifetime(tab.access) {
                 try PDFDocumentStore.write(tab.document, to: tab.url, replacing: tab.livePreview?.loadedRevision)

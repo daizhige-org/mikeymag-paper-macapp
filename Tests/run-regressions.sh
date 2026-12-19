@@ -32,7 +32,7 @@ if [ "$#" -eq 0 ]; then
     set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
         PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression LaserPointerRegression ReaderWindowCloseRegression ReaderFileMenuRegression PDFAnnotationSaveRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
-        MathAnnotationRegression MathLayoutRegression
+        MathAnnotationRegression MathLayoutRegression DjVuRegression
 fi
 for test in "$@"; do
     compileSources=("${sources[@]}")
@@ -53,6 +53,13 @@ for test in "$@"; do
     if [ "$test" = TextAnnotationHostingRegression ]; then compileSources+=(Paper/AnnotationOptionsBarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = PDFRegionToolbarRegression ]; then compileSources+=(Paper/ReaderToolbarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = RegionFavoriteRegression ]; then compileSources+=(Paper/RegionFavoriteLibrary.swift Paper/RegionFavoritePreviewController.swift Paper/RegionFavoritesView.swift); fi
+    if [ "$test" = DjVuRegression ]; then
+        # The decoder is C and C++; build it the way the app does.
+        xcrun clang -c -O2 -std=gnu17 Paper/DjVu/DjVuLayers.c -o "$output/DjVuLayers.o"
+        xcrun clang++ -c -O2 -std=gnu++20 Paper/DjVu/DjVuPDF.cpp -o "$output/DjVuPDF.o"
+        compileSources=(Paper/DjVu/DjVuDocument.swift Paper/PDFDocumentStore.swift Paper/TeXPreview.swift
+            -import-objc-header Paper/Paper-Bridging-Header.h "$output/DjVuLayers.o" "$output/DjVuPDF.o" -lc++ -lz)
+    fi
     printf '\nRunning %s\n' "$test"
     xcrun swiftc -swift-version 5 -default-isolation MainActor -parse-as-library -module-cache-path "$output/modules" \
         "${compileSources[@]}" "Tests/$test.swift" -o "$output/$test"

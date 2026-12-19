@@ -16,6 +16,7 @@
 - **批注**：笔、荧光笔、橡皮和文本框；支持几何图形、停笔拉直、Markdown 与 TeX 公式、图片粘贴和撤销。
 - **套索**：框选区域可复制或收藏为图片。
 - **显示与演示**：可调纸张背景、深色反显、全屏翻页与临时激光笔，并恢复上次打开的标签和页内阅读位置。
+- **DjVu**：可直接打开 `.djvu` 文件，文字、链接和目录都可用。批注保存为新的 PDF，不改动原文件；暂不支持拆成多个文件的 DjVu。
 - **LaTeX**：编译出的 PDF 在原标签自动刷新；VS Code 插件配合 rtex 支持 LuaLaTeX 实时预览和源码双向跳转。
 
 需要 macOS 14 及以上。本仓库的 [Releases](../../releases) 只提供 Apple 芯片版本；Intel Mac 请自行从源码构建，或使用[上游发布的版本](https://github.com/mikeymag/Paper/releases)。另见 [LaTeX 安装说明](Config/VSCodeSync/README.md)。
@@ -54,6 +55,7 @@ Source: [Paper Noncommercial Source-Available License 1.0](LICENSE). Forks and m
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
 - **Capture:** copy or save a lasso selection as an image.
 - **View and present:** adjustable page colors, dark inversion, full-screen slides with a temporary laser pointer, and restoration of tabs and within-page reading positions.
+- **DjVu:** open `.djvu` files with their text, links, and outline. Annotations are saved to a new PDF and the original file is left unchanged. Books split into several DjVu files are not supported yet.
 - **LaTeX:** refresh compiled PDFs in place, or use the VS Code extension with rtex for live LuaLaTeX previews and two-way source navigation.
 
 Requires macOS 14 or later. The [Releases](../../releases) in this repository are for Apple silicon only; on an Intel Mac, build from source or use the [upstream releases](https://github.com/mikeymag/Paper/releases). See also the [LaTeX setup guide](Config/VSCodeSync/README.md).
@@ -80,6 +82,6 @@ Live preview is independent of the compiled PDF viewer. XeLaTeX projects use the
 
 ---
 
-感谢 / Thanks to [mikeymag](https://github.com/mikeymag/Paper), the original author of Paper, to the teams behind PDF Expert, Skim, Notability, KaTeX, and Realtime TeX, and to everyone who uses Paper.
+感谢 / Thanks to [mikeymag](https://github.com/mikeymag/Paper), the original author of Paper, to the teams behind PDF Expert, Skim, Notability, KaTeX, djvudec, and Realtime TeX, and to everyone who uses Paper.
 
 [版权与第三方声明 / Copyright and third-party notices](NOTICE.md)

@@ -6,7 +6,7 @@
 
 Source: [GitHub · daizhige-org/mikeymag-paper-macapp](https://github.com/daizhige-org/mikeymag-paper-macapp), a fork of [mikeymag/Paper](https://github.com/mikeymag/Paper). Downloads are on the [Releases](https://github.com/daizhige-org/mikeymag-paper-macapp/releases) page, and feedback is welcome.
 
-Open multiple PDFs and switch between them using the tabs at the top. Paper restores your tabs and reading positions when you reopen it.
+Open multiple PDFs and switch between them using the tabs at the top. Paper restores your tabs and reading positions when you reopen it. The File menu has Open, Open Recent, Save, Save As, and Rename.
 
 ![The Paper reading interface with two PDF tabs][interface]
 
@@ -43,6 +43,12 @@ Search for `prime route` in the upper right. **Exact search** matches the phrase
 Click the file button in the upper left to set a white, pale yellow, pale green, or inverted background. **Presentation mode** displays a document full-screen. Choose the laser pointer in the pen options, or press `L` in full-screen presentation. Each red stroke disappears all at once, 1.8 seconds after its last point was drawn, and is never saved to the PDF.
 
 ![Page-color presets and a pale yellow PDF page][colors]
+
+## DjVu
+
+Open `.djvu` files the same way as PDFs. Text, links, and the outline all work. Paper first converts the whole book to a PDF in memory. This takes a few seconds for a large book, and you can cancel it.
+
+Paper never rewrites a DjVu file. When you save annotations, you choose where to save a new PDF, and the tab then uses that PDF. Books split into several DjVu files are not supported yet.
 
 ## LaTeX Preview
 

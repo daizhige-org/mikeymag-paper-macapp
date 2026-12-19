@@ -6,7 +6,7 @@
 
 源码：[GitHub · daizhige-org/mikeymag-paper-macapp](https://github.com/daizhige-org/mikeymag-paper-macapp)，fork 自 [mikeymag/Paper](https://github.com/mikeymag/Paper)。安装包见 [Releases](https://github.com/daizhige-org/mikeymag-paper-macapp/releases)，欢迎使用并提出意见。
 
-可同时打开多份 PDF，在顶部切换标签；重启后恢复打开的标签和阅读位置。
+可同时打开多份 PDF，在顶部切换标签；重启后恢复打开的标签和阅读位置。打开、最近使用、保存、另存为和重命名都在「文件」菜单里。
 
 ![Paper 的阅读界面与两个 PDF 标签][interface]
 
@@ -43,6 +43,12 @@
 单击左上角文件按钮可调整纸色，支持白色、淡黄、淡绿和黑底白字。**演示模式**可用于全屏展示文档。普通阅读界面可在「笔」选项中开启激光笔；全屏时按 `L` 切换。每段红色轨迹在最后一点画出 1.8 秒后整段消失，不会保存到 PDF。
 
 ![阅读器中的纸色预设和浅黄色页面][colors]
+
+## DjVu
+
+`.djvu` 文件的打开方式与 PDF 相同，文字、链接和目录都可用。Paper 会先在内存中把整本书转换成 PDF，大书需要几秒，期间可以取消。
+
+Paper 不会改写 DjVu 文件。保存批注时请选择位置存为新的 PDF，之后标签会改用这份 PDF。拆成多个文件的 DjVu 暂不支持。
 
 ## LaTeX 预览
 
