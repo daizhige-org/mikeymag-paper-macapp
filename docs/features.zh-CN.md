@@ -28,15 +28,9 @@
 
 ![英文正文旁的文本框，包含排好版的文字、列表和数学公式][note]
 
-## 套索、OCR 与翻译
+## 套索
 
-**公式 OCR**：用套索工具框选公式，右键点击「识别」。配置外部 OCR API 后，Paper 会自动识别并将 TeX 代码复制到剪贴板。目前支持 **SimpleTeX**，可识别公式或文字与公式混排的内容。套索选区也可作为图片复制或收藏。
-
-![定理正文中的公式被套索选中，显示复制、识别、收藏菜单][ocr]
-
-**翻译**：选中文本，右键点击「翻译」。配置外部翻译 API 后，译文会直接显示在原文旁。目前支持**百度翻译**，上游计划加入其他服务。
-
-![选中的英文证明段落和实际返回的百度译文][translate]
+用套索工具框选区域，右键点击「复制」或「收藏」，即可把选区作为图片复制或收藏。
 
 ## 搜索、目录与收藏
 
@@ -63,7 +57,5 @@
 [link]: images/link.jpg
 [markup]: images/markup.jpg
 [note]: images/note.jpg
-[ocr]: images/ocr.jpg
 [find]: images/find.jpg
-[translate]: images/translate.png
 [colors]: images/colors.png

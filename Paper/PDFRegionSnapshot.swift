@@ -32,12 +32,11 @@ struct PDFRegionSnapshot: Codable {
         cgImage.map { NSImage(cgImage: $0, size: pointSize) }
     }
 
-    static func capture(_ selection: PDFRegionSelection, in view: PDFView, minimumPageResolution: CGFloat? = nil) -> Self? {
+    static func capture(_ selection: PDFRegionSelection, in view: PDFView) -> Self? {
         guard selection.page.document === view.document, let reference = selection.page.pageRef else { return nil }
         let rect = view.convert(selection.bounds, from: selection.page)
         guard rect.width.isFinite, rect.height.isFinite, rect.width > 0, rect.height > 0 else { return nil }
-        let desiredResolution = max(view.window?.backingScaleFactor ?? 2, 2,
-            (minimumPageResolution ?? 0) / max(view.scaleFactor, 0.1))
+        let desiredResolution = max(view.window?.backingScaleFactor ?? 2, 2)
         let resolution = min(desiredResolution,
                              sqrt(8_000_000 / (rect.width * rect.height)),
                              8192 / max(rect.width, rect.height))

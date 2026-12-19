@@ -32,7 +32,6 @@ struct PDFKitView: NSViewRepresentable {
     let onNavigationJump: (PDFReadingPosition) -> Void
     var onRegionSelectionAction: ((PDFRegionSelectionAction, PDFRegionSelection) -> Void)? = nil
     var onRegionFavoriteCaptured: ((PDFRegionSnapshot, PDFRegionSelection, @escaping () -> Void) -> Void)? = nil
-    var onOCRSettingsRequested: (() -> Void)? = nil
     var readerPaperColor: NSColor = .white
     var readerPaperInverted = false
     var sourceURL: URL? = nil
@@ -63,7 +62,6 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.onDocumentModified = onDocumentModified
         pdfView.onRegionSelectionAction = onRegionSelectionAction
         pdfView.onRegionFavoriteCaptured = onRegionFavoriteCaptured
-        pdfView.onOCRSettingsRequested = onOCRSettingsRequested
         pdfView.readerPaperColor = readerPaperColor
         pdfView.readerPaperInverted = readerPaperInverted
         pdfView.sourceURL = sourceURL
@@ -71,7 +69,6 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.realtime = realtime
         pdfView.onReadingPositionChanged = onReadingPositionChanged
         displaySession?.view = pdfView
-        pdfView.configureOCRRecognition()
         pdfView.onNavigationJump = { [weak coordinator = context.coordinator, weak pdfView] position in
             let document = pdfView?.document
             let key = pdfView?.documentKey
@@ -140,7 +137,6 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.onDocumentModified = onDocumentModified
             trackingPDFView.onRegionSelectionAction = onRegionSelectionAction
             trackingPDFView.onRegionFavoriteCaptured = onRegionFavoriteCaptured
-            trackingPDFView.onOCRSettingsRequested = onOCRSettingsRequested
             trackingPDFView.sourceURL = sourceURL
             trackingPDFView.documentKey = documentKey
             trackingPDFView.readerPaperColor = readerPaperColor
@@ -344,7 +340,6 @@ final class TrackingPDFView: PDFView {
     var onTextStyleChanged: ((TextBoxStyle) -> Void)?
     var onRegionSelectionAction: ((PDFRegionSelectionAction, PDFRegionSelection) -> Void)?
     var onRegionFavoriteCaptured: ((PDFRegionSnapshot, PDFRegionSelection, @escaping () -> Void) -> Void)?
-    var onOCRSettingsRequested: (() -> Void)?
     var sourceURL: URL?
     var documentKey: String?
     var realtime: RtexPreviewSession?
@@ -428,7 +423,6 @@ final class TrackingPDFView: PDFView {
             imageInteraction.endEditing()
             regionSelection?.clear()
             hideLinkPreview()
-            translation?.dismiss()
 
             if selectedAnnotationTool != .pen && selectedAnnotationTool != .highlighter {
                 finishPenDrawing()
@@ -463,8 +457,6 @@ final class TrackingPDFView: PDFView {
     private var drawingOverlay: AnnotationDrawingOverlay?
     private var regionSelection: PDFRegionSelectionController?
     private var favoriteNotice: PDFRegionFavoriteNotice?
-    private var regionOCR: OCRRecognitionController?
-    private var translation: PDFTranslationController?
     private var paperTint: PDFPaperTintView?
     private weak var syncMarker: SyncLocationMarker?
     private weak var syncNotice: NSTextField?
@@ -563,7 +555,6 @@ final class TrackingPDFView: PDFView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if let hit = regionOCR?.hitTest(at: convert(point, from: superview)) { return hit }
         let picturePoint = convert(point, from: superview)
         guard bounds.contains(picturePoint) else { return nil }
         if let editor = textAnnotations.hitTestEditor(at: picturePoint) { return editor }
@@ -608,7 +599,6 @@ final class TrackingPDFView: PDFView {
         textAnnotations.layoutEditor()
         drawingOverlay?.layoutDrawing()
         regionSelection?.layoutSelection()
-        regionOCR?.layoutStatus()
         imageInteraction.layout()
         layoutPaperTint()
         syncMarker?.position(in: self)
@@ -626,10 +616,7 @@ final class TrackingPDFView: PDFView {
             NSEvent.removeMonitor(readerClickMonitor)
             self.readerClickMonitor = nil
         }
-        if window == nil {
-            regionOCR?.cancel()
-            translation?.dismiss()
-        } else {
+        if window != nil {
             readerClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
                 guard let self, let window = self.window, event.window === window else { return event }
                 if event.type == .keyDown {
@@ -663,8 +650,7 @@ final class TrackingPDFView: PDFView {
                     }
                 }
                 if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
-                    guard hitsReader, self.regionOCR?.hitTest(at: point) == nil,
-                          self.textAnnotations.hitTestEditor(at: point) == nil else { return event }
+                    guard hitsReader, self.textAnnotations.hitTestEditor(at: point) == nil else { return event }
                     self.showReaderContextMenu(with: event)
                     return nil
                 }
@@ -702,8 +688,6 @@ final class TrackingPDFView: PDFView {
         syncNotice?.removeFromSuperview()
         refreshShield?.removeFromSuperview()
         favoriteNotice?.hide()
-        regionOCR?.cancel()
-        translation?.dismiss()
         finishAnnotationEditsForSave()
 
         regionSelection?.clear()
@@ -985,7 +969,6 @@ final class TrackingPDFView: PDFView {
         finishTextAnnotationEditing()
         imageInteraction.endEditing()
         hideLinkPreview()
-        translation?.dismiss()
         performTrackedNavigation(to: page) {
             super.go(to: page)
         }
@@ -995,7 +978,6 @@ final class TrackingPDFView: PDFView {
         finishTextAnnotationEditing()
         imageInteraction.endEditing()
         hideLinkPreview()
-        translation?.dismiss()
         let page = resolvedLocalLinkPage(destination.page)
         var target = destination
         if let page, page !== destination.page {
@@ -1153,7 +1135,6 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        translation?.dismiss()
         consumesReaderDrag = false
         nearbyTextSelectionStart = nil
         if selectedAnnotationTool == .browse, currentSelection != nil,
@@ -1374,15 +1355,6 @@ final class TrackingPDFView: PDFView {
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else { return nil }
         let menu = NSMenu()
-        if selectedAnnotationTool == .browse, currentSelection != nil {
-            let controller = translation ?? PDFTranslationController(host: self)
-            if let target = controller.target(at: point) {
-                translation = controller
-                let item = menu.addItem(withTitle: "翻译", action: #selector(translateSelectedText(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = target
-            }
-        }
         if let annotation = imageInteraction.image(at: point) ?? textAnnotations.finalizedText(at: point) {
             let item = menu.addItem(withTitle: "删除", action: #selector(deleteAnnotationFromMenu(_:)), keyEquivalent: "")
             item.target = self
@@ -1399,13 +1371,6 @@ final class TrackingPDFView: PDFView {
         recordTextAnnotationChange(.removed(page, annotation))
         refreshAnnotationDisplay(on: page)
         window?.makeFirstResponder(self)
-    }
-
-    @objc private func translateSelectedText(_ item: NSMenuItem) {
-        guard let target = item.representedObject as? (text: String, anchor: CGRect) else { return }
-        hideLinkPreview()
-        observeScrollViewForLinkPreviewDismissal()
-        translation?.translate(target.text, at: target.anchor)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1436,7 +1401,6 @@ final class TrackingPDFView: PDFView {
     override func scrollWheel(with event: NSEvent) {
         refreshShield?.removeFromSuperview()
         hideLinkPreview()
-        translation?.dismiss()
         // Hit testing can route wheels here instead of to PDFKit's scroll view.
         if let internalScrollView = internalScrollView {
             internalScrollView.scrollWheel(with: event)
@@ -1451,7 +1415,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { translation?.dismiss(); imageInteraction.endEditing() }
+        if event.keyCode == 53 { imageInteraction.endEditing() }
         if isPasteShortcut(event), let point = pastePointer, pasteClipboard(at: point) { return }
         if selectedAnnotationTool == .areaSnapshot, event.keyCode == 53 {
             regionSelection?.clear()
@@ -2089,7 +2053,6 @@ final class TrackingPDFView: PDFView {
             invalidateVisiblePDF()
         }
         hideLinkPreview()
-        translation?.dismiss()
         textAnnotations.layoutEditor()
         drawingOverlay?.layoutDrawing()
         regionSelection?.viewportDidChange()
@@ -4940,30 +4903,12 @@ final class TrackingPDFView: PDFView {
                         notice.show(in: self, near: point)
                     }
                 }
-            } else if action == .recognize, let recognition = self.regionOCR, !recognition.isRecognizing {
-                guard let snapshot = PDFRegionSnapshot.capture(region, in: self, minimumPageResolution: 3) else {
-                    NSSound.beep()
-                    return
-                }
-                recognition.recognize(snapshot)
             }
             self.onRegionSelectionAction?(action, region)
         }
         regionSelection = controller
         return controller
     }
-
-    func configureOCRRecognition(service: any OCRRecognizing = SimpleTeXOCRService(),
-        vault: any OCRCredentialVault = KeychainOCRCredentialVault(),
-        configuration: @escaping () -> OCRConfiguration = { OCRConfiguration.load() },
-        pasteboard: NSPasteboard = .general) {
-        regionOCR?.cancel()
-        regionOCR = OCRRecognitionController(host: self, service: service, vault: vault,
-            configuration: configuration, pasteboard: pasteboard,
-            onOpenSettings: { [weak self] in self?.onOCRSettingsRequested?() })
-    }
-
-    var ocrRecognitionState: OCRRecognitionController.State { regionOCR?.state ?? .idle }
 
     private func updateRegionSelectionCursor(with event: NSEvent) {
         guard let point = annotationPagePoint(at: event.locationInWindow) else { NSCursor.arrow.set(); return }

@@ -14,7 +14,7 @@
 
 - **阅读与查找**：多标签、精确与模糊全文搜索、书签、页面收藏、页码跳转与返回、文内链接悬停预览。
 - **批注**：笔、荧光笔、橡皮和文本框；支持几何图形、停笔拉直、Markdown 与 TeX 公式、图片粘贴和撤销。
-- **套索与翻译**：框选区域可复制或收藏为图片，也可接入 SimpleTeX 识别公式；选中文字可调用百度翻译。
+- **套索**：框选区域可复制或收藏为图片。
 - **显示与演示**：可调纸张背景、深色反显、全屏翻页与临时激光笔，并恢复上次打开的标签和页内阅读位置。
 - **LaTeX**：编译出的 PDF 在原标签自动刷新；VS Code 插件配合 rtex 支持 LuaLaTeX 实时预览和源码双向跳转。
 
@@ -52,7 +52,7 @@ Source: [Paper Noncommercial Source-Available License 1.0](LICENSE). Forks and m
 
 - **Read and navigate:** tabs, exact and fuzzy full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
-- **Capture and translate:** copy or save a lasso selection as an image, recognize formulas with SimpleTeX, or translate selected text with Baidu Translate.
+- **Capture:** copy or save a lasso selection as an image.
 - **View and present:** adjustable page colors, dark inversion, full-screen slides with a temporary laser pointer, and restoration of tabs and within-page reading positions.
 - **LaTeX:** refresh compiled PDFs in place, or use the VS Code extension with rtex for live LuaLaTeX previews and two-way source navigation.
 

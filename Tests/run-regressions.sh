@@ -21,14 +21,6 @@ sources=(
     Paper/PDFRegionSelectionController.swift
     Paper/PDFRegionSnapshot.swift
     Paper/PDFImageInteraction.swift
-    Paper/OCRConfiguration.swift
-    Paper/OCRCredentialVault.swift
-    Paper/OCRHTTPTransport.swift
-    Paper/OCRRecognitionService.swift
-    Paper/OCRRecognitionController.swift
-    Paper/TranslationService.swift
-    Paper/TranslationSettings.swift
-    Paper/PDFTranslationController.swift
     Paper/PDFKitView.swift
     Paper/MathFormulaRenderer.swift
     Paper/MathTextAttachment.swift
@@ -37,7 +29,7 @@ sources=(
 )
 if [ "$#" -eq 0 ]; then
     node Tests/TeXExtensionRegression.cjs
-    set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
+    set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
         PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression LaserPointerRegression ReaderWindowCloseRegression ReaderFileMenuRegression PDFAnnotationSaveRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
         MathAnnotationRegression MathLayoutRegression
@@ -46,12 +38,6 @@ for test in "$@"; do
     compileSources=("${sources[@]}")
     if [ "$test" = RtexTransportRegression ]; then
         compileSources=(Paper/RtexBridge.swift Paper/RtexPDFRenderer.swift)
-    fi
-    if [ "$test" = OCRSettingsRegression ]; then
-        compileSources=(Paper/OCRConfiguration.swift Paper/OCRCredentialVault.swift Paper/OCRSettingsModel.swift Paper/OCRSettingsView.swift Paper/OCRSettingsWindowController.swift)
-    fi
-    if [ "$test" = OCRRequestRegression ]; then
-        compileSources=(Paper/OCRConfiguration.swift Paper/OCRHTTPTransport.swift Paper/OCRRecognitionService.swift)
     fi
     if [ "$test" = PDFTextSearchRegression ]; then
         compileSources=(Paper/PDFTextSearch.swift)

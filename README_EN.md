@@ -14,7 +14,7 @@ Source: [Paper Noncommercial Source-Available License 1.0](LICENSE). Forks and m
 
 - **Read and navigate:** tabs, exact and fuzzy full-text search, outlines, page favorites, page jumps and backtracking, and hover previews for internal links.
 - **Annotate:** pen, highlighter, eraser, and text boxes with shapes, pause-to-straighten strokes, Markdown, TeX formulas, image paste, and undo.
-- **Capture and translate:** copy or save a lasso selection as an image, recognize formulas with SimpleTeX, or translate selected text with Baidu Translate.
+- **Capture:** copy or save a lasso selection as an image.
 - **View and present:** adjustable page colors, dark inversion, full-screen slides with a temporary laser pointer, and restoration of tabs and within-page reading positions.
 - **LaTeX:** refresh compiled PDFs in place, or use the VS Code extension with rtex for live LuaLaTeX previews and two-way source navigation.
 

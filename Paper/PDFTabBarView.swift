@@ -18,8 +18,6 @@ struct PDFTabBarView: View {
     let saveCurrentPDF: () -> Void
     let saveCurrentPDFAs: () -> Void
     let quitApp: () -> Void
-    let openOCRSettings: () -> Void
-    let openTranslationSettings: () -> Void
     let startPresentation: () -> Void
     @Binding var readerBackground: ReaderBackgroundSettings
     let selectTab: (PDFTabItem) -> Void
@@ -73,8 +71,6 @@ struct PDFTabBarView: View {
             .action("文件", perform: openPDF),
             .action("保存", enabled: selectedTabID != nil, perform: saveCurrentPDF),
             .action("另存为", enabled: selectedTabID != nil, perform: saveCurrentPDFAs),
-            .action("OCR API", perform: openOCRSettings),
-            .action("翻译 API", perform: openTranslationSettings),
             .separator,
             .action("背景色") { showsBackground = true },
             .action("演示模式", enabled: selectedTabID != nil, perform: startPresentation),

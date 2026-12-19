@@ -28,15 +28,9 @@ Hover over **Theorem 1 on page 3** for about 0.7 seconds to preview the theorem,
 
 ![A text box beside the PDF text with formatted prose, a list, and equations][note]
 
-## Lasso, OCR, and Translation
+## Lasso
 
-**Math OCR:** Drag the lasso around a formula, then right-click and choose Recognize. Once you configure an external OCR API, Paper recognizes the selection and copies the TeX to the clipboard. **SimpleTeX** currently supports both formulas and mixed text and math. You can also copy or save the selection as an image.
-
-![A lasso around a formula with Copy, Recognize, and Favorite options][ocr]
-
-**Translation:** Select text, right-click, and choose Translate. Once you configure an external translation API, the translation appears next to the original. **Baidu Translate** is currently supported, and the upstream project plans to add more providers.
-
-![Selected English text and the translation returned by Baidu][translate]
+Drag the lasso around an area, then right-click to copy it as an image or save it as a favorite.
 
 ## Search, Outline, and Favorites
 
@@ -63,7 +57,5 @@ For installation and setup, see the [GitHub repository homepage](https://github.
 [link]: images/link.jpg
 [markup]: images/markup.jpg
 [note]: images/note.jpg
-[ocr]: images/ocr.jpg
 [find]: images/find.jpg
-[translate]: images/translate.png
 [colors]: images/colors.png

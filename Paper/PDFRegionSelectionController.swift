@@ -3,12 +3,11 @@ import PDFKit
 import QuartzCore
 
 enum PDFRegionSelectionAction: CaseIterable {
-    case copy, recognize, favorite
+    case copy, favorite
 
     var title: String {
         switch self {
         case .copy: return "复制"
-        case .recognize: return "识别"
         case .favorite: return "收藏"
         }
     }
@@ -163,7 +162,6 @@ final class PDFRegionSelectionController {
             guard let self, let pdfView = self.pdfView,
                   selection.page.document === pdfView.document else { return }
             self.dismissMenu()
-            // Consumers will supply image copying, external OCR and region favorites later.
             self.onAction?(action, selection)
         }
         let point = overlay.convert(viewPoint, from: pdfView)
@@ -395,7 +393,7 @@ private final class PDFRegionSelectionMenu: NSView {
 
     init(onAction: @escaping (PDFRegionSelectionAction) -> Void) {
         self.onAction = onAction
-        super.init(frame: CGRect(x: 0, y: 0, width: 168, height: 30))
+        super.init(frame: CGRect(x: 0, y: 0, width: 112, height: 30))
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.cornerRadius = 5

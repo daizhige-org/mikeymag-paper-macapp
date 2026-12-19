@@ -66,13 +66,13 @@ import QuartzCore
         }
         func menuButtons() -> [NSButton] {
             descendants(of: view).compactMap { $0 as? NSButton }
-                .filter { ["复制", "识别", "收藏"].contains($0.title) }.sorted { $0.tag < $1.tag }
+                .filter { ["复制", "收藏"].contains($0.title) }.sorted { $0.tag < $1.tag }
         }
         func showMenu(at pagePoint: CGPoint) {
             let viewPoint = view.convert(pagePoint, from: page)
             view.rightMouseDown(with: event(.rightMouseDown, viewPoint))
             let buttons = menuButtons()
-            precondition(buttons.map(\.title) == ["复制", "识别", "收藏"])
+            precondition(buttons.map(\.title) == ["复制", "收藏"])
             let menu = buttons[0].superview!
             let rect = view.convert(menu.bounds, from: menu)
             precondition(rect.minY > viewPoint.y && view.bounds.contains(rect), "Menu must be above the click and inside the reader")

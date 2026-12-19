@@ -11,7 +11,7 @@ import SwiftUI
                          .separator, .action("退出") {}]
         let host = NSHostingView(rootView: PDFTabBarView(
             tabs: [], selectedTabID: nil, openPDF: {}, saveCurrentPDF: {}, saveCurrentPDFAs: {}, quitApp: {},
-            openOCRSettings: {}, openTranslationSettings: {}, startPresentation: {},
+            startPresentation: {},
             readerBackground: .constant(ReaderBackgroundSettings()), selectTab: { _ in }, closeTab: { _ in },
             renameTab: { _ in }, revealTabInFinder: { _ in }
         ).background(Color.white).preferredColorScheme(.light))

@@ -179,18 +179,6 @@ struct ContentView: View {
                 saveCurrentPDF: saveCurrentPDFFromToolbarMenu,
                 saveCurrentPDFAs: saveCurrentPDFAsFromToolbarMenu,
                 quitApp: requestQuitApplication,
-                openOCRSettings: {
-                    dismissSearchFocus()
-                    sidebarEditingDismissSignal += 1
-                    finishCurrentTextAnnotationEditing()
-                    OCRSettingsWindowController.shared.showSettings(relativeTo: NSApp.keyWindow)
-                },
-                openTranslationSettings: {
-                    dismissSearchFocus()
-                    sidebarEditingDismissSignal += 1
-                    finishCurrentTextAnnotationEditing()
-                    TranslationSettingsWindow.shared.present(relativeTo: NSApp.keyWindow ?? NSApp.mainWindow)
-                },
                 startPresentation: startPresentation,
                 readerBackground: $readerBackground,
                 selectTab: { tab in
@@ -308,10 +296,6 @@ struct ContentView: View {
                                         let index = document.index(for: selection.page)
                                         guard index != NSNotFound else { return }
                                         regionLibrary.add(snapshot, url: tab.url, pageNumber: index + 1, completion: completion)
-                                    },
-                                    onOCRSettingsRequested: {
-                                        finishCurrentTextAnnotationEditing()
-                                        OCRSettingsWindowController.shared.showSettings(relativeTo: NSApp.keyWindow)
                                     },
                                     readerPaperColor: readerBackground.color,
                                     readerPaperInverted: readerBackground.presets[readerBackground.selected].inverted == true,
