@@ -135,6 +135,7 @@ struct AnnotationOptionsBarView: View {
                 penModeButton(.freehand)
                 penModeButton(.textUnderline)
                 penModeButton(.geometricShape)
+                penModeButton(.laserPointer)
             }
         }
     }
@@ -870,6 +871,7 @@ struct AnnotationOptionsBarView: View {
         }
         .buttonStyle(.plain)
         .help(helpText(for: mode))
+        .accessibilityLabel(helpText(for: mode))
         .popover(
             isPresented: Binding(
                 get: { mode == .geometricShape && isShowingGeometricShapePopover },
@@ -903,6 +905,9 @@ struct AnnotationOptionsBarView: View {
 
         case .geometricShape:
             return "几何图形"
+
+        case .laserPointer:
+            return "激光笔"
         }
     }
 
@@ -1052,6 +1057,14 @@ private struct PenModeIconView: View {
                         path.addLine(to: CGPoint(x: size * 0.76, y: size * 0.74))
                     }
                     .stroke(color, style: StrokeStyle(lineWidth: 1.8 * strokeScale, lineCap: .round))
+                } else if mode == .laserPointer {
+                    Circle()
+                        .fill(RadialGradient(colors: [.red.opacity(0.42), .red.opacity(0)],
+                                             center: .center, startRadius: size * 0.10, endRadius: size * 0.35))
+                        .frame(width: size * 0.70, height: size * 0.70)
+                    Circle()
+                        .fill(Color(nsColor: LaserPointerStyle.color))
+                        .frame(width: size * 0.24, height: size * 0.24)
                 } else {
                     RoundedRectangle(cornerRadius: size * 0.08)
                         .stroke(color, lineWidth: 1.7)

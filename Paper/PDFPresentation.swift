@@ -7,11 +7,12 @@ final class PDFPresentationController: NSObject, NSWindowDelegate {
     private var originalOptions: NSApplication.PresentationOptions = []
     private var keyMonitor: Any?
 
-    func show(_ document: PDFDocument, pageNumber: Int, from reader: NSWindow?) {
+    func show(_ document: PDFDocument, pageNumber: Int, from reader: NSWindow?, laserEnabled: Bool = false) {
         guard window == nil, document.pageCount > 0, let screen = reader?.screen ?? NSScreen.main else { return }
         readerWindow = reader
         originalOptions = NSApp.presentationOptions
         let slides = PresentationSlideView(document: document, pageNumber: pageNumber)
+        slides.laserEnabled = laserEnabled
         slides.frame = CGRect(origin: .zero, size: screen.frame.size)
         let window = PresentationWindow(contentRect: screen.frame, styleMask: [.borderless],
                                         backing: .buffered, defer: false, screen: screen)
@@ -59,6 +60,18 @@ final class PresentationSlideView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
     private var scroll = PresentationScroll()
+    private var laser: LaserPointerOverlay?
+    var laserEnabled = false {
+        didSet {
+            if !laserEnabled { laser?.clear() }
+            window?.invalidateCursorRects(for: self)
+            if let window, window.isKeyWindow,
+               bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+                let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                (laserEnabled && slideRect.contains(point) ? LaserPointerStyle.cursor : .arrow).set()
+            }
+        }
+    }
 
     init(document: PDFDocument, pageNumber: Int) {
         self.document = document
@@ -71,8 +84,10 @@ final class PresentationSlideView: NSView {
     func advance(by delta: Int) {
         let next = max(0, min(pageIndex + delta, document.pageCount - 1))
         guard next != pageIndex else { return }
+        laser?.clear()
         pageIndex = next
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -92,9 +107,44 @@ final class PresentationSlideView: NSView {
         case 123, 126, 116: advance(by: -1)
         case 124, 125, 121, 49: advance(by: 1)
         case 53: window?.close()
+        case 37: laserEnabled.toggle() // L
         default: return false
         }
         return true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if laserEnabled { addCursorRect(slideRect, cursor: LaserPointerStyle.cursor) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard laserEnabled, let point = laserPoint(for: event) else { return }
+        if laser == nil {
+            let overlay = LaserPointerOverlay(frame: bounds)
+            overlay.autoresizingMask = [.width, .height]
+            addSubview(overlay)
+            laser = overlay
+        }
+        laser?.begin(at: point)
+    }
+
+    override func mouseDragged(with event: NSEvent) { laser?.drag(to: laserPoint(for: event)) }
+    override func mouseUp(with event: NSEvent) { laser?.end(at: laserPoint(for: event)) }
+
+    private func laserPoint(for event: NSEvent) -> CGPoint? {
+        let point = convert(event.locationInWindow, from: nil)
+        return slideRect.contains(point) ? (laser?.convert(point, from: self) ?? point) : nil
+    }
+
+    private var slideRect: CGRect {
+        guard let page = document.page(at: pageIndex) else { return .zero }
+        let crop = page.bounds(for: .cropBox)
+        let size = page.rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(bounds.width / size.width, bounds.height / size.height)
+        return CGRect(x: bounds.midX - size.width * scale / 2, y: bounds.midY - size.height * scale / 2,
+                      width: size.width * scale, height: size.height * scale)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -105,10 +155,9 @@ final class PresentationSlideView: NSView {
         let crop = page.bounds(for: .cropBox)
         let rotated = page.rotation % 180 != 0
         let size = rotated ? CGSize(width: crop.height, height: crop.width) : crop.size
-        guard size.width > 0, size.height > 0 else { return }
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        let rect = CGRect(x: bounds.midX - size.width * scale / 2, y: bounds.midY - size.height * scale / 2,
-                          width: size.width * scale, height: size.height * scale)
+        let rect = slideRect
+        guard !rect.isEmpty else { return }
+        let scale = rect.width / size.width
         context.saveGState()
         context.clip(to: rect)
         context.setFillColor(NSColor.white.cgColor)

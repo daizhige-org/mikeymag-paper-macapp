@@ -70,7 +70,7 @@ import PDFKit
             checkScroll(receiver, name: "\(tool), blank-page hit routing")
             checkScroll(view, name: "\(tool), reader event routing")
         }
-        for mode in [PenMode.freehand, .textUnderline, .geometricShape] {
+        for mode in [PenMode.freehand, .textUnderline, .geometricShape, .laserPointer] {
             view.selectedAnnotationTool = .pen
             view.penMode = mode
             reset()

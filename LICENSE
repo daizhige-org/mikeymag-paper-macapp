@@ -1,0 +1,38 @@
+Paper 非商业源码可见许可证 1.0
+Paper Noncommercial Source-Available License 1.0
+
+## 中文
+
+版权所有 © 2026 Paper 各相应版权权利人。
+
+1. 适用范围。「受许可作品」指版权权利人明确按本许可证提供的 Paper 自有源码及其他材料，以及基于这些材料形成的衍生作品，包括纳入衍生版的修改和新增代码。仅与 Paper 一同分发或通过通用接口互操作、且不包含或改编 Paper 代码的独立作品，不因此适用本许可证。第三方组件继续适用各自的许可证。
+
+2. 授予的权利。在遵守本许可证的前提下，版权权利人授予你全球范围内、非独占、免许可费的权利，允许你为非商业目的使用、复制、fork、修改和发布受许可作品。你可以另建仓库，使用自己的名称和图标，并基于 Paper 开发和发布独立版本。
+
+3. 免费分发与禁止商业利用。你必须免费提供受许可作品，包括其源码、安装包、更新及你提供的功能。未经相应权利人另行书面授权，不得将受许可作品用于商业活动，或借此直接或间接取得商业利益或经济收益。禁止的行为包括收费下载、付费解锁、订阅、广告及推广分成、为获取商业宣传利益而接受赞助、提供基于该作品的收费托管或服务，以及将该作品捆绑到收费产品或服务中。即使作品本身免费下载、尚未实际盈利，或由第三方代为收费，仍适用本条。
+
+4. 发布时公开完整源码。如果你向他人分发衍生版，或者将修改版作为服务向公众开放，你必须在提供该版本的同时，通过公开链接免费提供与该版本对应的完整、可构建源码，并对受本许可证约束的部分继续使用本许可证。源码必须包含该版本的全部修改和新增代码，以及构建、安装所需的脚本、配置、资源和依赖版本说明。无需附送标准系统组件、通用开发工具、私有凭据或签名密钥，但不能依赖未公开的项目专用代码或私有构建步骤来生成该版本。不得以额外条款或技术限制妨碍接收者行使本许可证授予的权利。仅作私下修改、未对外分发或作为公开服务提供的，不要求公开。
+
+5. 署名与品牌。分发时，保留适用的版权声明和本许可证，并在衍生版的 README 或同等显著位置注明「基于 Paper」，附上原项目链接：https://github.com/mikeymag/Paper 。如提供安装包，在下载页或随包说明中提供同样的来源信息和对应源码链接。衍生版无需沿用 Paper 的名称和图标；本许可证不授予将其用作衍生版品牌的权利，但允许为说明来源而使用 Paper 名称。不得暗示衍生版由 Paper 官方发布或背书。
+
+6. 终止与免责声明。违反本许可证时，你依据本许可证取得的权利终止；其他遵守本许可证的接收者的权利不受影响。受许可作品按现状提供，不附带任何明示或默示保证。在适用法律允许的范围内，版权权利人和贡献者不对因使用或无法使用受许可作品而产生的损失承担责任。
+
+7. 语言。中英文文本旨在表达同样的条款。如有歧义，以英文文本为准。
+
+## English
+
+Copyright (c) 2026 the respective copyright holders of Paper.
+
+1. Scope. "Covered Work" means Paper source code and other materials expressly made available under this License by their copyright holders, and works derived from those materials, including modifications and additions incorporated into a derived version. Independent works that are merely distributed alongside Paper or interoperate through general-purpose interfaces, and do not contain or adapt Paper code, are not covered on that basis alone. Third-party components remain governed by their respective licenses.
+
+2. Grant. Subject to this License, the copyright holders grant you a worldwide, nonexclusive, royalty-free right to use, copy, fork, modify, and distribute the Covered Work for noncommercial purposes. You may create a separate repository, use your own name and icon, and develop and release an independent version based on Paper.
+
+3. Free distribution and no commercial exploitation. You must make the Covered Work, including its source, installers, updates, and features you provide, available at no charge. Without separate written permission from the relevant rights holders, you may not use the Covered Work in commercial activities or derive direct or indirect commercial advantage or financial gain from it. Prohibited activities include paid downloads, paid unlocks, subscriptions, advertising and promotional revenue, sponsorship in exchange for commercial promotion, paid hosting or services based on the Covered Work, and bundling it with a paid product or service. These restrictions apply even if the work itself is free to download, no profit has yet been earned, or payment is collected through a third party.
+
+4. Complete source on release. If you distribute a derived version to others, or make a modified version available to the public as a service, you must simultaneously provide a public link to its complete, buildable corresponding source at no charge. The covered portions must remain under this License. The source must include all changes and additions in that version, along with the scripts, configuration, assets, and dependency versions needed to build and install it. Standard system components, general-purpose tools, private credentials, and signing keys need not be included, but building the version must not depend on undisclosed project-specific code or private build steps. You may not add terms or technical restrictions that prevent recipients from exercising the rights granted here. Private modifications need not be disclosed if they are neither distributed nor made publicly available as a service.
+
+5. Attribution and branding. When distributing the work, retain the applicable copyright notices and this License. Credit the original project as "Based on Paper" in your README or an equally prominent location, with a link to https://github.com/mikeymag/Paper. If you provide installers, include that attribution and a link to the corresponding source on the download page or in the materials accompanying the installer. A derived version need not retain the Paper name or icon. This License does not authorize their use as branding for a derived version, but you may use the Paper name to identify the source. Do not imply official release or endorsement by Paper.
+
+6. Termination and disclaimer. If you violate this License, your rights under it terminate. The rights of other recipients who comply with this License are unaffected. The Covered Work is provided as is, without express or implied warranties. To the extent permitted by applicable law, copyright holders and contributors are not liable for losses arising from use of, or inability to use, the Covered Work.
+
+7. Language. The Chinese and English texts are intended to state the same terms. If they differ, the English text prevails.

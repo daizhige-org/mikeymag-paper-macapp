@@ -377,6 +377,7 @@ final class TrackingPDFView: PDFView {
         didSet {
             defer { drawingOverlay?.synchronizeAnnotations() }
             if oldValue != penMode {
+                laserPointer?.clear()
                 finishPenDrawing()
                 cancelUnderlineDrawing()
                 finishActiveGeometricRectangleEditing()
@@ -384,6 +385,8 @@ final class TrackingPDFView: PDFView {
                 finishActiveGeometricEllipseEditing()
                 finishActiveGeometricArrowEditing()
                 clearSelection()
+                updateAnnotationCursor()
+                window?.invalidateCursorRects(for: self)
             }
         }
     }
@@ -413,6 +416,7 @@ final class TrackingPDFView: PDFView {
     var selectedAnnotationTool: AnnotationTool = .browse {
         didSet {
             guard oldValue != selectedAnnotationTool else { return }
+            laserPointer?.clear()
             defer { drawingOverlay?.synchronizeAnnotations() }
             suppressNextPenDrawingClick?.wrappedValue = false
             if oldValue == .pen || oldValue == .highlighter {
@@ -451,6 +455,8 @@ final class TrackingPDFView: PDFView {
     }
 
     private var isTrackingNavigation: Bool = false
+    private var laserPointer: LaserPointerOverlay?
+    private var isLaserPointer: Bool { selectedAnnotationTool == .pen && penMode == .laserPointer }
     private var activePenPage: PDFPage?
     private var activePenPoints: [CGPoint] = []
     private var activePenStyle: AnnotationStyle?
@@ -559,6 +565,7 @@ final class TrackingPDFView: PDFView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let hit = regionOCR?.hitTest(at: convert(point, from: superview)) { return hit }
         let picturePoint = convert(point, from: superview)
+        guard bounds.contains(picturePoint) else { return nil }
         if let editor = textAnnotations.hitTestEditor(at: picturePoint) { return editor }
         if selectedAnnotationTool == .areaSnapshot, let hit = regionSelection?.menuHitTest(at: picturePoint) { return hit }
         if bounds.contains(picturePoint),
@@ -575,6 +582,7 @@ final class TrackingPDFView: PDFView {
             return self
         }
         if isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
+            if let hit = super.hitTest(point), hit is NSScroller { return hit }
             return self
         }
 
@@ -686,29 +694,37 @@ final class TrackingPDFView: PDFView {
     }
 
     func prepareForDocumentChange() {
+        laserPointer?.clear()
         needsRestoredViewportRedraw = false
         nearbyTextSelectionStart = nil
         readingPositionUpdate?.cancel()
         syncMarker?.removeFromSuperview()
         syncNotice?.removeFromSuperview()
         refreshShield?.removeFromSuperview()
-        imageInteraction.endEditing()
         favoriteNotice?.hide()
         regionOCR?.cancel()
         translation?.dismiss()
+        finishAnnotationEditsForSave()
+
+        regionSelection?.clear()
+        drawingOverlay?.discardAll()
+        hideLinkPreview()
+        annotationUndoStack.removeAll()
+    }
+
+    func finishAnnotationEditsForSave() {
+        imageInteraction.endEditing()
         finishPenDrawing()
-        cancelUnderlineDrawing()
+        if activeUnderlineDrag != nil {
+            if let event = lastDrawingEvent { finishUnderlineDrawing(with: event) }
+            else { cancelUnderlineDrawing() }
+        }
         finishActiveGeometricRectangleEditing()
         finishActiveGeometricTriangleEditing()
         finishActiveGeometricEllipseEditing()
         finishActiveGeometricArrowEditing()
         finishEraserUndoGroup()
         finishTextAnnotationEditing()
-
-        regionSelection?.clear()
-        drawingOverlay?.discardAll()
-        hideLinkPreview()
-        annotationUndoStack.removeAll()
     }
 
     var canReloadFromDisk: Bool {
@@ -1019,37 +1035,38 @@ final class TrackingPDFView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
 
-        let cursor: NSCursor
-        if isAnnotationDrawingTool {
-            cursor = makePenCursor()
-        } else if selectedAnnotationTool == .eraser {
-            cursor = makeEraserCursor()
-        } else if selectedAnnotationTool == .textBox {
-            cursor = makeTextBoxCursor()
-        } else if selectedAnnotationTool == .areaSnapshot {
-            cursor = .crosshair
-        } else { return }
-
-        var areas = [bounds]
+        guard let cursor = annotationCursor else { return }
+        let viewport = visiblePDFViewport.intersection(visibleRect)
+        var areas = visiblePages.map { convert($0.bounds(for: displayBox), from: $0).intersection(viewport) }
+            .filter { !$0.isEmpty }
+        if let scroll = internalScrollView {
+            for scroller in [scroll.verticalScroller, scroll.horizontalScroller].compactMap({ $0 }) where !scroller.isHidden {
+                areas = subtract(convert(scroller.bounds, from: scroller), from: areas)
+            }
+        }
         if let content = window?.contentView {
             for menu in TextAnnotationFormattingRegionView.frames(in: content, relativeTo: self) {
-                areas = areas.flatMap { area -> [CGRect] in
-                    let overlap = area.intersection(menu)
-                    guard !overlap.isNull, !overlap.isEmpty else { return [area] }
-                    return [
-                        CGRect(x: area.minX, y: area.minY, width: area.width, height: overlap.minY - area.minY),
-                        CGRect(x: area.minX, y: overlap.maxY, width: area.width, height: area.maxY - overlap.maxY),
-                        CGRect(x: area.minX, y: overlap.minY, width: overlap.minX - area.minX, height: overlap.height),
-                        CGRect(x: overlap.maxX, y: overlap.minY, width: area.maxX - overlap.maxX, height: overlap.height)
-                    ].filter { !$0.isEmpty }
-                }
+                areas = subtract(menu, from: areas)
             }
         }
         for area in areas { addCursorRect(area, cursor: cursor) }
     }
 
+    private func subtract(_ rect: CGRect, from areas: [CGRect]) -> [CGRect] {
+        areas.flatMap { area in
+            let overlap = area.intersection(rect)
+            guard !overlap.isEmpty else { return [area] }
+            return [
+                CGRect(x: area.minX, y: area.minY, width: area.width, height: overlap.minY - area.minY),
+                CGRect(x: area.minX, y: overlap.maxY, width: area.width, height: area.maxY - overlap.maxY),
+                CGRect(x: area.minX, y: overlap.minY, width: overlap.minX - area.minX, height: overlap.height),
+                CGRect(x: overlap.maxX, y: overlap.minY, width: area.maxX - overlap.maxX, height: overlap.height)
+            ].filter { !$0.isEmpty }
+        }
+    }
+
     override func cursorUpdate(with event: NSEvent) {
-        if keepArrowOverToolOptions(at: event.locationInWindow) { return }
+        if keepArrowOutsidePDF(at: event.locationInWindow) { return }
         if updateFinalizedTextCursor(with: event) { return }
         if selectedAnnotationTool == .areaSnapshot {
             updateRegionSelectionCursor(with: event)
@@ -1065,7 +1082,7 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        updateAnnotationCursor()
+        updateAnnotationCursor(at: event.locationInWindow)
     }
 
     func view(
@@ -1078,7 +1095,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if keepArrowOverToolOptions(at: event.locationInWindow) { return }
+        if keepArrowOutsidePDF(at: event.locationInWindow) { return }
         if updateFinalizedTextCursor(with: event) { return }
         if selectedAnnotationTool == .areaSnapshot {
             updateRegionSelectionCursor(with: event)
@@ -1092,12 +1109,13 @@ final class TrackingPDFView: PDFView {
         }
 
         suppressPDFToolTips(in: self)
-        updateAnnotationCursor()
-        updateLinkPreview(with: event)
+        updateAnnotationCursor(at: event.locationInWindow)
+        if !isLaserPointer { updateLinkPreview(with: event) }
     }
 
     override func mouseExited(with event: NSEvent) {
         hideLinkPreview()
+        laserPointer?.drag(to: nil)
 
         if selectedAnnotationTool == .areaSnapshot {
             NSCursor.arrow.set()
@@ -1113,7 +1131,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        if keepArrowOverToolOptions(at: event.locationInWindow) { return }
+        if keepArrowOutsidePDF(at: event.locationInWindow) { return }
         if updateFinalizedTextCursor(with: event) {
             updateLinkPreview(with: event)
             return
@@ -1130,8 +1148,8 @@ final class TrackingPDFView: PDFView {
         }
 
         suppressPDFToolTips(in: self)
-        updateAnnotationCursor()
-        updateLinkPreview(with: event)
+        updateAnnotationCursor(at: event.locationInWindow)
+        if !isLaserPointer { updateLinkPreview(with: event) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1143,6 +1161,14 @@ final class TrackingPDFView: PDFView {
             clearSelection()
         }
         ignoresDrawingUntilMouseUp = false
+        if isLaserPointer {
+            hideLinkPreview()
+            guard let point = laserPoint(at: event.locationInWindow) else { return }
+            window?.makeFirstResponder(self)
+            onPDFBrowseInteraction?()
+            laserOverlay().begin(at: point)
+            return
+        }
         if imageInteraction.mouseDown(at: convert(event.locationInWindow, from: nil), clickCount: event.clickCount) {
             consumesReaderDrag = true
             hideLinkPreview()
@@ -1231,6 +1257,11 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if isLaserPointer {
+            laserPointer?.drag(to: laserPoint(at: event.locationInWindow))
+            updateAnnotationCursor(at: event.locationInWindow)
+            return
+        }
         guard !ignoresDrawingUntilMouseUp else { return }
         if let start = nearbyTextSelectionStart {
             let point = convert(event.locationInWindow, from: nil)
@@ -1281,6 +1312,11 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isLaserPointer {
+            laserPointer?.end(at: laserPoint(at: event.locationInWindow))
+            updateAnnotationCursor(at: event.locationInWindow)
+            return
+        }
         if nearbyTextSelectionStart != nil {
             nearbyTextSelectionStart = nil
             return
@@ -2043,6 +2079,8 @@ final class TrackingPDFView: PDFView {
     }
 
     @objc private func linkPreviewViewportDidChange() {
+        laserPointer?.clear()
+        if selectedAnnotationTool != .browse { window?.invalidateCursorRects(for: self) }
         scheduleReadingPositionUpdate()
         refreshShield?.removeFromSuperview()
         if needsRestoredViewportRedraw, !isRestoringReadingViewport {
@@ -4505,7 +4543,7 @@ final class TrackingPDFView: PDFView {
         case .geometricShape:
             schedulePenShapeStandardization()
 
-        case .textUnderline:
+        case .textUnderline, .laserPointer:
             cancelPenStraightening()
         }
     }
@@ -4795,11 +4833,14 @@ final class TrackingPDFView: PDFView {
     }
 
     private func isOverScroller(_ event: NSEvent) -> Bool {
+        isOverScroller(at: event.locationInWindow)
+    }
+
+    private func isOverScroller(at windowPoint: CGPoint) -> Bool {
         guard let scrollView = internalScrollView else {
             return false
         }
 
-        let windowPoint = event.locationInWindow
         let scrollers = [
             scrollView.horizontalScroller,
             scrollView.verticalScroller
@@ -4829,34 +4870,55 @@ final class TrackingPDFView: PDFView {
         return nil
     }
 
-    private func updateAnnotationCursor() {
-        if let window,
-           keepArrowOverToolOptions(at: window.mouseLocationOutsideOfEventStream) || NSApp.keyWindow !== window {
-            return
-        }
+    private var annotationCursor: NSCursor? {
         switch selectedAnnotationTool {
         case .pen, .highlighter:
-            makePenCursor().set()
-
+            return isLaserPointer ? LaserPointerStyle.cursor : makePenCursor()
         case .eraser:
-            makeEraserCursor().set()
-
+            return makeEraserCursor()
         case .textBox:
-            makeTextBoxCursor().set()
-
+            return makeTextBoxCursor()
         case .areaSnapshot:
-            NSCursor.crosshair.set()
-
+            return .crosshair
         default:
-            break
+            return nil
         }
     }
 
-    private func keepArrowOverToolOptions(at point: CGPoint) -> Bool {
-        guard let content = window?.contentView, TextAnnotationFormattingRegionView.contains(point, in: content)
-        else { return false }
+    private func updateAnnotationCursor(at point: CGPoint? = nil) {
+        guard let window, NSApp.keyWindow === window,
+              !keepArrowOutsidePDF(at: point ?? window.mouseLocationOutsideOfEventStream) else { return }
+        annotationCursor?.set()
+    }
+
+    /// Cursor rects cannot follow floating controls dynamically; use the same page
+    /// hit checks for cursor events and the laser gesture.
+    func annotationPagePoint(at windowPoint: CGPoint) -> CGPoint? {
+        let point = convert(windowPoint, from: nil)
+        guard visiblePDFViewport.contains(point), visibleRect.contains(point),
+              page(for: point, nearest: false) != nil, !isOverScroller(at: windowPoint) else { return nil }
+        if let content = window?.contentView, TextAnnotationFormattingRegionView.contains(windowPoint, in: content) { return nil }
+        return point
+    }
+
+    private func keepArrowOutsidePDF(at point: CGPoint) -> Bool {
+        guard selectedAnnotationTool != .browse, annotationPagePoint(at: point) == nil else { return false }
         NSCursor.arrow.set()
         return true
+    }
+
+    private func laserPoint(at windowPoint: CGPoint) -> CGPoint? {
+        guard let point = annotationPagePoint(at: windowPoint) else { return nil }
+        return laserPointer.map { $0.convert(point, from: self) } ?? point
+    }
+
+    private func laserOverlay() -> LaserPointerOverlay {
+        if let laserPointer { return laserPointer }
+        let overlay = LaserPointerOverlay(frame: bounds)
+        overlay.autoresizingMask = [.width, .height]
+        addSubview(overlay, positioned: .above, relativeTo: nil)
+        laserPointer = overlay
+        return overlay
     }
 
     private func regionSelectionController() -> PDFRegionSelectionController {
@@ -4904,11 +4966,12 @@ final class TrackingPDFView: PDFView {
     var ocrRecognitionState: OCRRecognitionController.State { regionOCR?.state ?? .idle }
 
     private func updateRegionSelectionCursor(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
+        guard let point = annotationPagePoint(at: event.locationInWindow) else { NSCursor.arrow.set(); return }
         (regionSelection?.cursor(at: point) ?? .crosshair).set()
     }
 
     @discardableResult private func updateFinalizedTextCursor(with event: NSEvent) -> Bool {
+        guard !isLaserPointer else { return false }
         let point = convert(event.locationInWindow, from: nil)
         if let cursor = imageInteraction.cursor(at: point) {
             cursor.set()

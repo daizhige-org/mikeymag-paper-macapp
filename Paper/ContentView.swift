@@ -108,13 +108,13 @@ struct ContentView: View {
     @State private var eraserDiameters: [CGFloat] = EraserStyle.defaultDiameters
     @State private var selectedEraserDiameterIndex: Int = 0
     @State private var suppressNextPenDrawingClick: Bool = false
-    @State private var hasUnsavedPDFChanges: Bool = false
     @State private var isShowingSaveConfirmation: Bool = false
     @State private var fileError: FileError?
     private struct FileError: Identifiable {
         var id: String { title + message }
         let title: String
         let message: String
+        var saveAsTabID: String? = nil
     }
     @State private var pendingCloseAction: PendingPDFCloseAction?
     @State private var isSidebarVisible: Bool = false
@@ -124,6 +124,7 @@ struct ContentView: View {
     @State private var pendingTabLimitNewTab: OpenPDFTab?
     @State private var pendingTabLimitOldestTabID: String?
     @State private var pendingQuitTabIDs: [String] = []
+    @State private var discardedQuitTabIDs: Set<String> = []
     @State private var sidebarWidth: CGFloat = 220
     @State private var sidebarDragStartWidth: CGFloat?
     @State private var selectedSidebarMode: ReaderSidebarMode = .bookmarks
@@ -174,10 +175,7 @@ struct ContentView: View {
             PDFTabBarView(
                 tabs: visiblePDFTabs,
                 selectedTabID: selectedPDFTabID,
-                openPDF: {
-                    dismissSearchFocus()
-                    requestOpenPDF()
-                },
+                openPDF: requestOpenPDF,
                 saveCurrentPDF: saveCurrentPDFFromToolbarMenu,
                 saveCurrentPDFAs: saveCurrentPDFAsFromToolbarMenu,
                 quitApp: requestQuitApplication,
@@ -441,6 +439,11 @@ struct ContentView: View {
             completedSearch = query
             scheduleSearchResultScrollRestoration()
         }
+        .background { ReaderWindowCloseBridge(requestClose: requestQuitApplication) }
+        .focusedSceneValue(\.readerFileActions, ReaderFileActions(
+            open: requestOpenPDF, save: saveCurrentPDFFromToolbarMenu,
+            saveAs: saveCurrentPDFAsFromToolbarMenu, canSave: pdfDocument != nil && !isSavingPDF
+        ))
         .onAppear {
             restoreReaderSession()
             AppLifecycleCoordinator.shouldCancelTermination = {
@@ -458,11 +461,11 @@ struct ContentView: View {
         }
         .onChange(of: readerBackground) { _, settings in settings.save() }
         .alert("是否保存修改", isPresented: $isShowingSaveConfirmation) {
-            Button("是") {
+            Button("保存") {
                 saveAndContinuePendingClose()
             }
 
-            Button("否", role: .destructive) {
+            Button("不保存", role: .destructive) {
                 discardAndContinuePendingClose()
             }
 
@@ -472,8 +475,19 @@ struct ContentView: View {
         } message: {
             Text("要关闭的 PDF 有未保存的修改。")
         }
-        .alert(item: $fileError) { error in
-            Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("好")))
+        .alert(fileError?.title ?? "", isPresented: Binding(
+            get: { fileError != nil }, set: { if !$0 { fileError = nil } }
+        ), presenting: fileError) { error in
+            if let tabID = error.saveAsTabID {
+                Button("另存为…") {
+                    DispatchQueue.main.async { savePDFCopy(tabID: tabID) }
+                }
+                Button("继续编辑", role: .cancel) {}
+            } else {
+                Button("好", role: .cancel) {}
+            }
+        } message: { error in
+            Text(error.message)
         }
         .alert("重命名", isPresented: $isShowingRenamePDFDialog) {
             TextField("PDF 名称", text: $pendingPDFName)
@@ -501,27 +515,27 @@ struct ContentView: View {
     }
 
     private func requestOpenPDF() {
+        dismissSearchFocus()
         finishCurrentTextAnnotationEditing()
         presentOpenPDFPanel()
     }
 
     private func saveCurrentPDFFromToolbarMenu() {
-        guard !isSavingPDF, let document = pdfDocument, let id = selectedPDFTabID else { return }
-        finishCurrentTextAnnotationEditing()
+        guard !isSavingPDF, let id = selectedPDFTabID, let document = pdfDocument else { return }
+        finishAnnotationEdits(for: document)
         storeCurrentPDFTabState()
         afterRendering(document) { _ = savePDFTabChanges(id) }
     }
 
     private func saveCurrentPDFAsFromToolbarMenu() {
-        guard !isSavingPDF else { return }
-        finishCurrentTextAnnotationEditing()
+        guard let id = selectedPDFTabID else { return }
+        savePDFCopy(tabID: id)
+    }
+
+    private func savePDFCopy(tabID: String) {
+        guard !isSavingPDF, let tab = openPDFTabs.first(where: { $0.id == tabID }) else { return }
+        finishAnnotationEdits(for: tab.document)
         storeCurrentPDFTabState()
-
-        guard let selectedPDFTabID,
-              let tab = openPDFTabs.first(where: { $0.id == selectedPDFTabID }) else {
-            return
-        }
-
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
@@ -575,6 +589,7 @@ struct ContentView: View {
 
     private func beginQuitConfirmation(for tabIDs: [String]) {
         pendingQuitTabIDs = tabIDs
+        discardedQuitTabIDs.removeAll()
         promptNextPendingQuitTab()
     }
 
@@ -629,7 +644,8 @@ struct ContentView: View {
         guard let document = pdfDocument else { return }
         dismissSearchFocus()
         finishCurrentTextAnnotationEditing()
-        presentation.show(document, pageNumber: currentPageNumber, from: NSApp.keyWindow ?? NSApp.mainWindow)
+        presentation.show(document, pageNumber: currentPageNumber, from: NSApp.keyWindow ?? NSApp.mainWindow,
+                          laserEnabled: selectedAnnotationTool == .pen && selectedPenMode == .laserPointer)
     }
 
     private func openExternalFiles(_ urls: [URL]) {
@@ -708,8 +724,7 @@ struct ContentView: View {
         preview.start(from: revision, canReload: {
             guard !isSavingPDF, let tab = openPDFTabs.first(where: { $0.id == id }),
                   !tab.hasUnsavedChanges, pendingCloseAction == nil else { return false }
-            return id != selectedPDFTabID ||
-                (!hasUnsavedPDFChanges && displaySession.view?.canReloadFromDisk != false)
+            return id != selectedPDFTabID || displaySession.view?.canReloadFromDisk != false
         }, apply: { data in
             guard let index = openPDFTabs.firstIndex(where: { $0.id == id }),
                   let next = PDFDocument(data: data), next.pageCount > 0 else { return false }
@@ -727,6 +742,7 @@ struct ContentView: View {
 
     private func addPDFTab(_ newTab: OpenPDFTab) {
         guard pendingCloseAction == nil else { return }
+        if let document = pdfDocument { finishAnnotationEdits(for: document) }
         storeCurrentPDFTabState()
 
         guard openPDFTabs.count >= maximumOpenPDFTabCount,
@@ -832,14 +848,14 @@ struct ContentView: View {
             return
         }
 
-        finishCurrentTextAnnotationEditing()
+        if let document = pdfDocument { finishAnnotationEdits(for: document) }
         storeCurrentPDFTabState()
         loadPDFTab(tab)
     }
 
     private func requestClosePDFTab(_ tabID: String) {
         guard !isSavingPDF, pendingCloseAction == nil else { return }
-        finishCurrentTextAnnotationEditing()
+        if let document = pdfDocument { finishAnnotationEdits(for: document) }
         storeCurrentPDFTabState()
 
         guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
@@ -1018,7 +1034,6 @@ struct ContentView: View {
         currentPageNumber = tab.currentPageNumber
         totalPageCount = tab.totalPageCount
         pageHistory = tab.pageHistory
-        hasUnsavedPDFChanges = tab.hasUnsavedChanges
         pageFavorites = tab.favorites
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
@@ -1040,7 +1055,6 @@ struct ContentView: View {
         openPDFTabs[index].currentPageNumber = currentPageNumber
         openPDFTabs[index].totalPageCount = totalPageCount
         openPDFTabs[index].pageHistory = pageHistory
-        openPDFTabs[index].hasUnsavedChanges = hasUnsavedPDFChanges
         openPDFTabs[index].favorites = pageFavorites
         if captureViewport { saveDisplayedViewport() }
     }
@@ -1121,6 +1135,14 @@ struct ContentView: View {
         NotificationCenter.default.post(name: .paperFinishTextEditing, object: document)
     }
 
+    private func finishAnnotationEdits(for document: PDFDocument) {
+        if let view = displaySession.view, view.document === document {
+            view.finishAnnotationEditsForSave()
+        } else {
+            NotificationCenter.default.post(name: .paperFinishTextEditing, object: document)
+        }
+    }
+
     private func synchronizeTextAnnotationStyle(_ style: TextBoxStyle) {
         guard selectedAnnotationTool == .textBox else { return }
         if textBoxFontSize != style.fontSize { textBoxFontSize = style.fontSize }
@@ -1137,30 +1159,29 @@ struct ContentView: View {
     }
 
     private func markPDFAsModified(document: PDFDocument) {
-        if openPDFTabs.contains(where: { $0.document === document && $0.realtime != nil }) { return }
-        if let index = openPDFTabs.firstIndex(where: { $0.document === document }),
-           !openPDFTabs[index].hasUnsavedChanges {
-            openPDFTabs[index].hasUnsavedChanges = true
-        }
-        if pdfDocument === document, !hasUnsavedPDFChanges {
-            hasUnsavedPDFChanges = true
-            storeCurrentPDFTabState()
-        }
+        guard let index = openPDFTabs.firstIndex(where: { $0.document === document }),
+              openPDFTabs[index].realtime == nil, !openPDFTabs[index].hasUnsavedChanges else { return }
+        openPDFTabs[index].hasUnsavedChanges = true
     }
 
     private func markFavoritesAsModified() {
-        guard !openPDFTabs.contains(where: { $0.id == selectedPDFTabID && $0.realtime != nil }) else { return }
-        hasUnsavedPDFChanges = true
+        guard let document = pdfDocument else { return }
+        markPDFAsModified(document: document)
         storeCurrentPDFTabState()
     }
 
     private func handleAppTerminationRequest() -> Bool {
         if isSavingPDF || pendingCloseAction != nil || !pendingQuitTabIDs.isEmpty { return true }
-        finishCurrentTextAnnotationEditing()
+        if let document = pdfDocument { finishAnnotationEdits(for: document) }
         storeCurrentPDFTabState()
         (sessionBeforeQuit ?? sessionRecord).save()
-        let unsavedTabIDs = openPDFTabs.filter { $0.hasUnsavedChanges }.map(\.id)
-        guard !unsavedTabIDs.isEmpty else { return false }
+        let unsavedTabIDs = openPDFTabs.filter { $0.hasUnsavedChanges && !discardedQuitTabIDs.contains($0.id) }.map(\.id)
+        guard !unsavedTabIDs.isEmpty else {
+            // Keep the dirty flags until termination succeeds, including if the
+            // separate favorites flush later prevents the app from quitting.
+            discardedQuitTabIDs.removeAll()
+            return false
+        }
 
         if sessionBeforeQuit == nil { sessionBeforeQuit = sessionRecord }
         beginQuitConfirmation(for: unsavedTabIDs)
@@ -1178,7 +1199,7 @@ struct ContentView: View {
         case .quitApp: target = pendingQuitTabIDs.first
         }
         if let doc = openPDFTabs.first(where: { $0.id == target })?.document {
-            NotificationCenter.default.post(name: .paperFinishTextEditing, object: doc)
+            finishAnnotationEdits(for: doc)
             afterRendering(doc) { completePendingClose(action, saving: true) }
         } else {
             cancelPendingClose()
@@ -1209,8 +1230,8 @@ struct ContentView: View {
         }
         guard let target, !saving || savePDFTabChanges(target) else { cancelPendingClose(); return }
         if !saving, let index = openPDFTabs.firstIndex(where: { $0.id == target }) {
-            openPDFTabs[index].hasUnsavedChanges = false
-            if selectedPDFTabID == target { hasUnsavedPDFChanges = false }
+            if action == .quitApp { discardedQuitTabIDs.insert(target) }
+            else { openPDFTabs[index].hasUnsavedChanges = false }
         }
         pendingCloseAction = nil
         switch action {
@@ -1229,6 +1250,7 @@ struct ContentView: View {
         clearPendingTabLimitReplacement()
         preview?.connection.stopPreview()
         pendingQuitTabIDs = []
+        discardedQuitTabIDs.removeAll()
     }
 
     private func clearPendingTabLimitReplacement() {
@@ -1242,9 +1264,11 @@ struct ContentView: View {
         guard tab.realtime == nil else { return false }
         guard tab.hasUnsavedChanges else { return true }
         do {
-            try PDFDocumentStore.write(tab.document, to: tab.url, replacing: tab.livePreview?.loadedRevision)
+            try withExtendedLifetime(tab.access) {
+                try PDFDocumentStore.write(tab.document, to: tab.url, replacing: tab.livePreview?.loadedRevision)
+            }
         } catch {
-            showSaveError(error, for: tab.url)
+            showSaveError(error, for: tab.url, saveAsTabID: tab.id)
             return false
         }
         tab.livePreview?.didSave()
@@ -1254,13 +1278,14 @@ struct ContentView: View {
         regionLibrary.registerDocument(tab.url)
         pageFavoriteStore.save(favorites: tab.favorites, for: tab.id, maxPageCount: tab.totalPageCount)
         openPDFTabs[index].hasUnsavedChanges = false
-        if selectedPDFTabID == tabID { hasUnsavedPDFChanges = false }
         return true
     }
 
-    private func showSaveError(_ error: Error, for url: URL) {
+    private func showSaveError(_ error: Error, for url: URL, saveAsTabID: String? = nil) {
         DispatchQueue.main.async {
-            fileError = FileError(title: "无法保存 PDF", message: "\(url.lastPathComponent)\n\(error.localizedDescription)")
+            let recovery = saveAsTabID == nil ? "" : "\n当前批注仍保留在窗口中，可以另存为 PDF。"
+            fileError = FileError(title: "无法保存 PDF", message: "\(url.lastPathComponent)\n\(error.localizedDescription)\(recovery)",
+                                  saveAsTabID: saveAsTabID)
         }
     }
 

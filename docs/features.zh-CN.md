@@ -4,7 +4,7 @@
 
 **Paper 是一款源码公开的 macOS 轻量级 PDF 阅读器。** 当前版本安装后不超过 15 MB，响应迅速，运行稳定。
 
-源码：[GitHub · mikeymag/Paper](https://github.com/mikeymag/Paper)。目前已更新到[第三版（3.0.1）](https://github.com/mikeymag/Paper/releases/tag/paper-v3.0.1)，后续还会持续更新，欢迎使用并提出意见。
+源码：[GitHub · mikeymag/Paper](https://github.com/mikeymag/Paper)。目前已更新到 [3.1](https://github.com/mikeymag/Paper/releases/tag/paper-v3.1.0)，后续还会持续更新，欢迎使用并提出意见。
 
 可同时打开多份 PDF，在顶部切换标签；重启后恢复打开的标签和阅读位置。
 
@@ -46,7 +46,7 @@
 
 ## 纸色与演示
 
-右键左上角文件按钮可调整纸色，支持白色、淡黄、淡绿和黑底白字。**演示模式**可用于全屏展示文档；开发者计划在后续更新中加入激光笔，让演示时更容易指示重点。
+单击左上角文件按钮可调整纸色，支持白色、淡黄、淡绿和黑底白字。**演示模式**可用于全屏展示文档。普通阅读界面可在「笔」选项中开启激光笔；全屏时按 `L` 切换。每段红色轨迹在最后一点画出 1.8 秒后整段消失，不会保存到 PDF。
 
 ![阅读器中的纸色预设和浅黄色页面][colors]
 

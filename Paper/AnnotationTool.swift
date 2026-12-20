@@ -146,6 +146,7 @@ enum PenMode {
     case freehand
     case textUnderline
     case geometricShape
+    case laserPointer
 }
 
 enum GeometricShape {
@@ -532,6 +533,9 @@ struct AnnotationSettingsStore {
         case "geometricShape":
             return .geometricShape
 
+        case "laserPointer":
+            return .laserPointer
+
         default:
             return .freehand
         }
@@ -551,6 +555,9 @@ struct AnnotationSettingsStore {
 
         case .geometricShape:
             return "geometricShape"
+
+        case .laserPointer:
+            return "laserPointer"
         }
     }
 

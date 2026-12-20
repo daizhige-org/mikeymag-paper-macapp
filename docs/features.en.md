@@ -4,7 +4,7 @@
 
 **Paper is a lightweight PDF reader for macOS with publicly available source code.** The current version takes up less than 15 MB after installation. It is fast and stable.
 
-Source: [GitHub · mikeymag/Paper](https://github.com/mikeymag/Paper). The current release is [version 3.0.1](https://github.com/mikeymag/Paper/releases/tag/paper-v3.0.1). More updates are planned, and feedback is welcome.
+Source: [GitHub · mikeymag/Paper](https://github.com/mikeymag/Paper). The current release is [version 3.1](https://github.com/mikeymag/Paper/releases/tag/paper-v3.1.0). More updates are planned, and feedback is welcome.
 
 Open multiple PDFs and switch between them using the tabs at the top. Paper restores your tabs and reading positions when you reopen it.
 
@@ -46,7 +46,7 @@ Search for `prime route` in the upper right. **Exact search** matches the phrase
 
 ## Page Colors and Presentation
 
-Right-click the file button in the upper left to set a white, pale yellow, pale green, or inverted background. **Presentation mode** displays a document full-screen. A laser pointer is planned for a future update.
+Click the file button in the upper left to set a white, pale yellow, pale green, or inverted background. **Presentation mode** displays a document full-screen. Choose the laser pointer in the pen options, or press `L` in full-screen presentation. Each red stroke disappears all at once, 1.8 seconds after its last point was drawn, and is never saved to the PDF.
 
 ![Page-color presets and a pale yellow PDF page][colors]
 

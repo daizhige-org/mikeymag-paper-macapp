@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 struct PDFTabItem: Identifiable, Equatable {
     let id: String
@@ -68,49 +69,22 @@ struct PDFTabBarView: View {
     }
 
     private var fileButton: some View {
-        Button {
-            openPDF()
-        } label: {
-            OpenPDFIcon()
-                .stroke(Color.primary.opacity(0.84), lineWidth: 1.9)
-                .frame(width: 21.6, height: 21.6)
-                .frame(width: 42, height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("打开 PDF")
-        .accessibilityLabel("打开 PDF")
+        ReaderFileMenuButton(items: [
+            .action("文件", perform: openPDF),
+            .action("保存", enabled: selectedTabID != nil, perform: saveCurrentPDF),
+            .action("另存为", enabled: selectedTabID != nil, perform: saveCurrentPDFAs),
+            .action("OCR API", perform: openOCRSettings),
+            .action("翻译 API", perform: openTranslationSettings),
+            .separator,
+            .action("背景色") { showsBackground = true },
+            .action("演示模式", enabled: selectedTabID != nil, perform: startPresentation),
+            .separator,
+            .action("退出", perform: quitApp)
+        ])
+        .frame(width: 42, height: 34)
         .popover(isPresented: $showsBackground, attachmentAnchor: .point(UnitPoint(x: 2.85, y: 1)), arrowEdge: .bottom) {
             ReaderBackgroundPopover(settings: $readerBackground)
         }
-        .contextMenu {
-            Button("保存") {
-                saveCurrentPDF()
-            }
-
-            Button("另存为") {
-                saveCurrentPDFAs()
-            }
-
-            Button("OCR API") {
-                    openOCRSettings()
-            }
-
-            Button("翻译 API") {
-                    openTranslationSettings()
-            }
-
-            Divider()
-            Button("背景色") { showsBackground = true }
-            Button("演示模式", action: startPresentation)
-                .disabled(selectedTabID == nil)
-            Divider()
-
-            Button("退出") {
-                quitApp()
-            }
-        }
-
     }
 
     private func tabView(_ tab: PDFTabItem) -> some View {
@@ -169,6 +143,76 @@ struct PDFTabBarView: View {
         }
         .onHover { isHovering in
             hoveredTabID = isHovering ? tab.id : (hoveredTabID == tab.id ? nil : hoveredTabID)
+        }
+    }
+}
+
+struct ReaderFileMenuButton: NSViewRepresentable {
+    enum Item {
+        case action(_ title: String, enabled: Bool = true, perform: () -> Void)
+        case separator
+    }
+
+    let items: [Item]
+
+    func makeNSView(context: Context) -> Control { Control() }
+
+    func updateNSView(_ button: Control, context: Context) { button.items = items }
+
+    final class Control: NSButton {
+        var items: [Item] = []
+
+        init() {
+            super.init(frame: .zero)
+            let icon = NSImage(size: CGSize(width: 21.6, height: 21.6), flipped: true) { bounds in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                context.setStrokeColor(NSColor.black.cgColor)
+                context.setLineWidth(1.9)
+                context.addPath(OpenPDFIcon().path(in: bounds).cgPath)
+                context.strokePath()
+                return true
+            }
+            icon.isTemplate = true
+            title = ""
+            image = icon
+            imagePosition = .imageOnly
+            imageScaling = .scaleNone
+            isBordered = false
+            contentTintColor = .labelColor.withAlphaComponent(0.84)
+            toolTip = "文件菜单"
+            setAccessibilityLabel("文件菜单")
+            target = self
+            action = #selector(showFileMenu)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        @objc private func showFileMenu() {
+            makeMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY), in: self)
+        }
+
+        func makeMenu() -> NSMenu {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for (index, item) in items.enumerated() {
+                switch item {
+                case .separator:
+                    menu.addItem(.separator())
+                case let .action(title, enabled, _):
+                    let entry = NSMenuItem(title: title, action: #selector(performMenuItem), keyEquivalent: "")
+                    entry.target = self
+                    entry.tag = index
+                    entry.isEnabled = enabled
+                    menu.addItem(entry)
+                }
+            }
+            return menu
+        }
+
+        @objc private func performMenuItem(_ entry: NSMenuItem) {
+            guard items.indices.contains(entry.tag),
+                  case let .action(_, enabled, action) = items[entry.tag], enabled else { return }
+            DispatchQueue.main.async { action() }
         }
     }
 }

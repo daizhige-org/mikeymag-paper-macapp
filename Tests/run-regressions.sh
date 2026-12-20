@@ -5,6 +5,7 @@ output="$(mktemp -d /tmp/Paper-regressions.XXXXXX)"
 sources=(
     Paper/AnnotationTool.swift
     Paper/AnnotationDrawingOverlay.swift
+    Paper/LaserPointer.swift
     Paper/TextAnnotationPresentation.swift
     Paper/TextAnnotation.swift
     Paper/TextAnnotationController.swift
@@ -37,7 +38,7 @@ sources=(
 if [ "$#" -eq 0 ]; then
     node Tests/TeXExtensionRegression.cjs
     set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
-        PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
+        PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression LaserPointerRegression ReaderWindowCloseRegression ReaderFileMenuRegression PDFAnnotationSaveRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
         MathAnnotationRegression MathLayoutRegression
 fi
@@ -55,6 +56,14 @@ for test in "$@"; do
     if [ "$test" = PDFTextSearchRegression ]; then
         compileSources=(Paper/PDFTextSearch.swift)
     fi
+    if [ "$test" = ReaderWindowCloseRegression ]; then
+        compileSources=(Paper/ReaderWindowCloseGuard.swift)
+    fi
+    if [ "$test" = ReaderFileMenuRegression ]; then
+        compileSources+=(Paper/PDFTabBarView.swift Paper/ReaderToolbarView.swift Paper/ReaderBackground.swift Paper/PenToolIconView.swift Paper/AnnotationOptionsBarView.swift)
+    fi
+    if [ "$test" = LaserPointerRegression ]; then compileSources+=(Paper/PDFPresentation.swift); fi
+    if [ "$test" = PDFAnnotationSaveRegression ]; then compileSources+=(Paper/ReaderWindowCloseGuard.swift); fi
     if [ "$test" = TextAnnotationHostingRegression ]; then compileSources+=(Paper/AnnotationOptionsBarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = PDFRegionToolbarRegression ]; then compileSources+=(Paper/ReaderToolbarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = RegionFavoriteRegression ]; then compileSources+=(Paper/RegionFavoriteLibrary.swift Paper/RegionFavoritePreviewController.swift Paper/RegionFavoritesView.swift); fi

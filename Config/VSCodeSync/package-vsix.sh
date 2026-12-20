@@ -7,6 +7,7 @@ scratch=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/paper-vsix.XXXXXXXX")
 trap '/bin/rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/extension"
 cp package.json extension.cjs README.md "$scratch/extension/"
+cp ../../LICENSE "$scratch/extension/LICENSE"
 cp -R tex "$scratch/extension/"
 esbuild=${ESBUILD:-esbuild}
 command -v "$esbuild" >/dev/null || { printf 'Install esbuild or set ESBUILD to its executable.\n' >&2; exit 1; }
