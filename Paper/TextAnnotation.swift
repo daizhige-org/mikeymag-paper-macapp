@@ -197,7 +197,7 @@ struct TextAnnotationSnapshot {
     }
 }
 
-final class PaperTextAnnotation: PDFAnnotation {
+final class PaperTextAnnotation: PDFAnnotation, RebuildableAnnotation {
     private static let payloadKey = PDFAnnotationKey(rawValue: "/BodhiPDFTextV1")
     private(set) var attributedText = NSAttributedString(string: "")
     private(set) var textFontSize: CGFloat = 12
@@ -255,6 +255,16 @@ final class PaperTextAnnotation: PDFAnnotation {
                topLeft: CGPoint(x: snapshot.bounds.minX, y: snapshot.bounds.maxY),
                maximumWidth: snapshot.layoutWidth, fontSize: snapshot.fontSize, fill: snapshot.fill, source: snapshot.sourceText)
         bounds = snapshot.bounds
+    }
+
+    func rebuilt() -> PDFAnnotation? {
+        let snapshot = TextAnnotationSnapshot(annotation: self)
+        let new = PaperTextAnnotation(text: snapshot.text, topLeft: .zero, maximumWidth: snapshot.layoutWidth, fontSize: snapshot.fontSize)
+        new.restore(snapshot)
+        if let name = value(forAnnotationKey: .name) { new.setValue(name, forAnnotationKey: .name) }
+        new.shouldDisplay = shouldDisplay
+        new.shouldPrint = shouldPrint
+        return new
     }
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
@@ -360,6 +370,10 @@ enum FinalTextRendering {
             if work[key]?.revision == revision { work[key] = nil }
         }
         work[key] = Pending(document: ObjectIdentifier(document), revision: revision, task: task)
+    }
+
+    static func isPending(for document: PDFDocument) -> Bool {
+        work.values.contains { $0.document == ObjectIdentifier(document) }
     }
 
     static func wait(for document: PDFDocument) async {

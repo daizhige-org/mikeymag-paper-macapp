@@ -1,7 +1,9 @@
 #include "DjVuPDF.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <pthread.h>
 #include <zlib.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -31,21 +33,34 @@ struct Link {
 struct Image {
     string dict, data;
 }; // PDF stream dictionary entries + body
-struct Page {
-    int w = 612, h = 792, dpi = 72, rotate = 0;
+// What a page looks like. This is the slow part, so it is filled in page by page.
+struct Picture {
     bool ok = false, cut = false;
     int kind = 0;
     double bw = 0, bh = 0;
     Image base, fore, mask;
     vector<std::pair<string, Image>> inks;
+};
+// What is known about every page as soon as the book is open.
+struct Page {
+    int w = 612, h = 792, dpi = 72, rotate = 0;
     vector<Word> words;
     vector<Link> links;
+    string text; // compressed PDF content with the invisible words
+    Picture picture;
 };
 
+/// At most three decimals. Unlike printf this takes no lock, so threads do not wait for each other.
 string num(double v) {
-    char b[32];
-    snprintf(b, sizeof b, "%.3f", v);
-    return b;
+    if (!(std::fabs(v) < 1e12))
+        return "0";
+    long long n = std::llrint(v * 1000);
+    string s = std::to_string(std::llabs(n) / 1000);
+    if (int f = (int)(std::llabs(n) % 1000)) {
+        char d[] = {'.', char('0' + f / 100), char('0' + f / 10 % 10), char('0' + f % 10)};
+        s.append(d, f % 10 ? 4 : f % 100 ? 3 : 2);
+    }
+    return n < 0 ? "-" + s : s;
 }
 string str(long v) {
     return std::to_string(v);
@@ -137,7 +152,7 @@ bool jpeg(const Bytes &rgb, int w, int h, double quality, Image &out) {
                " /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode";
     return !out.data.empty();
 }
-bool draw(djvu_doc *doc, int index, Page &out) {
+bool measure(djvu_doc *doc, int index, Page &out) {
     djvu_page_info info;
     if (djvu_doc_page_info(doc, index, &info) != 0 || info.width <= 0 || info.height <= 0)
         return false;
@@ -145,6 +160,9 @@ bool draw(djvu_doc *doc, int index, Page &out) {
     out.h = info.height;
     out.dpi = info.dpi < 25 || info.dpi > 6000 ? 300 : info.dpi;
     out.rotate = (360 - info.rotation) % 360;
+    return true;
+}
+bool draw(djvu_doc *doc, int index, Picture &out) {
     PaperLayers l;
     if (PaperLayersDecode(doc, index, &l) != 0)
         return false;
@@ -229,6 +247,25 @@ void readText(const djvu_text_zone *z, int h, vector<Word> &out) {
             {(double)z->x, (double)h - z->y - z->h, (double)z->x + z->w, (double)h - z->y, t, false});
 }
 
+string squeeze(const string &data) {
+    uLongf n = compressBound(data.size());
+    string z(n, 0);
+    compress2((Bytef *)&z[0], &n, (const Bytef *)data.data(), data.size(), 6);
+    z.resize(n);
+    return z;
+}
+void parallel(int count, int threads, const std::function<void(int)> &work) {
+    std::atomic<int> next{0};
+    vector<std::thread> pool;
+    for (int t = 0; t < std::max(1, std::min(threads, count)); t++)
+        pool.emplace_back([&] {
+            for (int i; (i = next++) < count;)
+                work(i);
+        });
+    for (auto &t : pool)
+        t.join();
+}
+
 struct Writer {
     string out = "%PDF-1.6\n%\xE2\xE3\xCF\xD3\n";
     vector<size_t> at{0};
@@ -247,11 +284,10 @@ struct Writer {
         out += "\nendstream\nendobj\n";
     }
     void deflated(int id, const string &dict, const string &data) {
-        uLongf n = compressBound(data.size());
-        string z(n, 0);
-        compress2((Bytef *)&z[0], &n, (const Bytef *)data.data(), data.size(), 6);
-        z.resize(n);
-        stream(id, dict + " /Filter /FlateDecode", z);
+        compressed(id, dict, squeeze(data));
+    }
+    void compressed(int id, const string &dict, const string &data) {
+        stream(id, dict + " /Filter /FlateDecode", data);
     }
 };
 string hex(const std::u16string &t) {
@@ -273,11 +309,124 @@ string literal(const string &s) {
     }
     return o + ")";
 }
+/// Gives a font code to every character of the book.
+void numberCharacters(const vector<Page> &pages, std::map<std::u16string, int> &codes) {
+    vector<bool> seen(0x10000);
+    auto add = [&](const std::u16string &g) {
+        if (codes.size() < 65000)
+            codes.emplace(g, (int)codes.size() + 1);
+    };
+    add(u" ");
+    for (auto &p : pages)
+        for (auto &w : p.words)
+            for (size_t j = 0; j < w.text.size(); j++) {
+                char16_t t = w.text[j];
+                if (t >= 0xD800 && t < 0xDC00 && j + 1 < w.text.size())
+                    add({t, w.text[++j]});
+                else if (!seen[t]) {
+                    seen[t] = true;
+                    add({t});
+                }
+            }
+}
+string textContent(const Page &p, const std::map<std::u16string, int> &codes) {
+    double k = 72.0 / p.dpi;
+    string c;
+    c += "BT 3 Tr\n";
+    auto emit = [&](const std::u16string &t, double x0, double y0, double x1, double y1) {
+        string h;
+        int n = 0;
+        for (size_t j = 0; j < t.size(); j++) {
+            std::u16string g(1, t[j]);
+            if (t[j] >= 0xD800 && t[j] < 0xDC00 && j + 1 < t.size())
+                g += t[++j];
+            auto it = codes.find(g);
+            if (it == codes.end())
+                continue;
+            for (int shift = 12; shift >= 0; shift -= 4)
+                h += "0123456789ABCDEF"[it->second >> shift & 15];
+            n++;
+        }
+        double size = (y1 - y0) * k;
+        if (!n || size <= 0 || x1 <= x0)
+            return;
+        c += "/T " + num(size) + " Tf " + num(100 * (x1 - x0) * k / (n * size)) + " Tz 1 0 0 1 " +
+             num(x0 * k) + " " + num(y0 * k + 0.2 * size) + " Tm <" + h + "> Tj\n";
+    };
+    for (size_t j = 0; j < p.words.size(); j++) {
+        const Word &a = p.words[j];
+        double bw = a.x1 - a.x0, bh = a.y1 - a.y0;
+        vector<std::u16string> g;
+        for (size_t q = 0; q < a.text.size(); q++) {
+            g.emplace_back(1, a.text[q]);
+            if (a.text[q] >= 0xD800 && a.text[q] < 0xDC00 && q + 1 < a.text.size())
+                g.back() += a.text[++q];
+        }
+        if (g.size() > 1 && bh > bw * 1.5 && a.text[0] >= 0x2E80) {
+            for (size_t q = 0; q < g.size(); q++)
+                emit(g[q], a.x0, a.y1 - bh * (q + 1) / g.size(), a.x1, a.y1 - bh * q / g.size());
+            continue;
+        }
+        auto han = [](char16_t c) {
+            return c >= 0x2E80 && c < 0xFB00;
+        };
+        std::u16string run = a.text;
+        while (j + 1 < p.words.size()) {
+            const Word &n = p.words[j + 1];
+            if (n.x0 != a.x0 || n.x1 != a.x1 || n.y0 != a.y0 || n.y1 != a.y1)
+                break;
+            if (!han(run.back()) || !han(n.text[0]))
+                run += u' ';
+            run += n.text;
+            j++;
+        }
+        bool gap = false;
+        if (j + 1 < p.words.size()) {
+            const Word &n = p.words[j + 1];
+            gap = n.x0 - a.x1 > 0.1 * bh;
+            if (!gap && n.x0 >= a.x0 && n.y0 < a.y1 && n.y1 > a.y0 && !han(run.back()) &&
+                !han(n.text[0]))
+                run += u' ';
+        }
+        emit(run, a.x0, a.y0, a.x1, a.y1);
+        if (gap) {
+            const Word &n = p.words[j + 1];
+            if (n.x0 - a.x1 > 0.1 * bh && n.y0 < a.y1 && n.y1 > a.y0)
+                emit(u" ", a.x1, a.y0, n.x0, a.y1);
+        }
+    }
+    c += "ET\n";
+    return c;
+}
 } // namespace
 
-static CFDataRef convert(const char *path, int threads, bool (*progress)(int, int, void *), void *context,
-                         DjVuPDFStats *stats) {
+struct PaperDjVuBook {
+    enum State : char { Waiting, Working, Ready };
     string bytes;
+    std::recursive_mutex contextLock;
+    djvu_ctx *ctx = nullptr;
+    djvu_doc *doc = nullptr;
+    int readable = 0, total = 0; // pages in the file, and pages its directory lists
+    vector<int> slot;            // readable page -> listed page
+    vector<Page> pages;          // by listed page
+    std::map<std::u16string, int> codes;
+    // Everything above is fixed once the book is open, except each page's picture: that is written
+    // once, under the lock, when its state becomes Ready.
+    std::mutex lock;
+    vector<State> state;
+    int done = 0, sound = 0, focus = 0;
+    bool stopped = false, released = false;
+    ~PaperDjVuBook() {
+        if (doc)
+            djvu_doc_close(doc);
+        if (ctx)
+            djvu_ctx_free(ctx);
+    }
+};
+
+static std::unique_ptr<PaperDjVuBook> openBook(const char *path, int threads, int *needsOtherFiles) {
+    auto book = std::make_unique<PaperDjVuBook>();
+    string &bytes = book->bytes;
     if (FILE *f = fopen(path, "rb")) {
         char b[65536];
         size_t n;
@@ -287,103 +436,144 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
     }
     if (bytes.size() < 16 || bytes.size() > INT32_MAX || bytes.compare(0, 8, "AT&TFORM"))
         return nullptr;
-    struct Session {
-        std::recursive_mutex lock;
-        djvu_ctx *ctx = nullptr;
-        djvu_doc *doc = nullptr;
-        ~Session() {
-            if (doc)
-                djvu_doc_close(doc);
-            if (ctx)
-                djvu_ctx_free(ctx);
-        }
-    } session;
     djvu_init();
-    session.ctx = djvu_ctx_new(
+    book->ctx = djvu_ctx_new(
         nullptr, nullptr, [](void *u, void *) { ((std::recursive_mutex *)u)->lock(); },
-        [](void *u, void *) { ((std::recursive_mutex *)u)->unlock(); }, nullptr, &session.lock);
-    if (!session.ctx)
+        [](void *u, void *) { ((std::recursive_mutex *)u)->unlock(); }, nullptr, &book->contextLock);
+    if (!book->ctx)
         return nullptr;
-    session.doc = djvu_doc_open(session.ctx, (const uint8_t *)bytes.data(), bytes.size());
-    if (!session.doc)
+    book->doc = djvu_doc_open(book->ctx, (const uint8_t *)bytes.data(), bytes.size());
+    if (!book->doc)
         return nullptr;
-    djvu_doc *doc = session.doc;
-    djvu_ctx *ctx = session.ctx;
-    if (stats)
-        stats->needsOtherFiles = PaperNeedsOtherFiles(doc);
-    int readable = djvu_doc_page_count(doc);
+    djvu_doc *doc = book->doc;
+    djvu_ctx *ctx = book->ctx;
+    if (needsOtherFiles)
+        *needsOtherFiles = PaperNeedsOtherFiles(doc);
+    int readable = book->readable = djvu_doc_page_count(doc);
     if (readable < 1)
         return nullptr;
-    int total = PaperListedPages(doc);
-    vector<int> slot;
+    int total = book->total = PaperListedPages(doc);
+    vector<int> &slot = book->slot;
     for (int i = 0; i < readable; i++)
         slot.push_back(PaperListedIndex(doc, i));
-    vector<Page> pages(total);
-    std::atomic<int> next{0}, done{0};
-    std::atomic<bool> stop{false};
-    vector<std::thread> pool;
-    for (int t = 0; t < std::max(1, std::min(threads, readable)); t++)
-        pool.emplace_back([&] {
-            for (int i; !stop && (i = next++) < readable;) {
-                Page &p = pages[slot[i]];
-                try {
-                    p.ok = draw(doc, i, p);
-                } catch (...) {
-                    p.ok = false;
-                }
-                p.cut = PaperPageIsCut(doc, i);
-                if (auto *z = djvu_page_text_get_zones(doc, i)) {
-                    if (z->root)
-                        readText(z->root, p.h, p.words);
-                    djvu_text_zones_destroy(ctx, z);
-                }
-                if (auto *l = djvu_page_get_links(doc, i)) {
-                    for (int j = 0; j < l->nlinks; j++) {
-                        auto &k = l->links[j];
-                        string u = k.url ? k.url : "";
-                        int to = -1;
-                        if (u.size() > 1 && u[0] == '#') {
-                            to = djvu_doc_page_by_name(doc, u.c_str());
-                            if (to >= 0)
-                                to = slot[to];
-                            else {
-                                char *end;
-                                long v = strtol(u.c_str() + 1, &end, 10);
-                                if (!*end && v >= 1 && v <= total)
-                                    to = (int)v - 1;
-                            }
+    vector<Page> &pages = book->pages;
+    pages.resize(total);
+    book->state.assign(readable, PaperDjVuBook::Waiting);
+    vector<char> measured(total);
+    parallel(readable, threads, [&](int i) {
+        Page &p = pages[slot[i]];
+        try {
+            measured[slot[i]] = measure(doc, i, p);
+            if (auto *z = djvu_page_text_get_zones(doc, i)) {
+                if (z->root)
+                    readText(z->root, p.h, p.words);
+                djvu_text_zones_destroy(ctx, z);
+            }
+            if (auto *l = djvu_page_get_links(doc, i)) {
+                for (int j = 0; j < l->nlinks; j++) {
+                    auto &k = l->links[j];
+                    string u = k.url ? k.url : "";
+                    int to = -1;
+                    if (u.size() > 1 && u[0] == '#') {
+                        to = djvu_doc_page_by_name(doc, u.c_str());
+                        if (to >= 0)
+                            to = slot[to];
+                        else {
+                            char *end;
+                            long v = strtol(u.c_str() + 1, &end, 10);
+                            if (!*end && v >= 1 && v <= total)
+                                to = (int)v - 1;
                         }
-                        p.links.push_back({(double)k.x, (double)p.h - k.y - k.h, (double)k.x + k.w,
-                                           (double)p.h - k.y, u, to});
                     }
-                    djvu_page_links_destroy(ctx, l);
+                    p.links.push_back({(double)k.x, (double)p.h - k.y - k.h, (double)k.x + k.w,
+                                       (double)p.h - k.y, u, to});
                 }
-                int d = ++done;
-                if (progress && !progress(d, readable, context))
-                    stop = true;
+                djvu_page_links_destroy(ctx, l);
+            }
+        } catch (...) {
+        }
+    });
+    // Pages without a size of their own look like the first page that has one.
+    auto first = std::find(measured.begin(), measured.end(), 1);
+    if (first != measured.end()) {
+        const Page &sample = pages[first - measured.begin()];
+        for (int i = 0; i < total; i++)
+            if (!measured[i]) {
+                pages[i].w = sample.w;
+                pages[i].h = sample.h;
+                pages[i].dpi = sample.dpi;
+                pages[i].rotate = sample.rotate;
+            }
+    }
+    numberCharacters(pages, book->codes);
+    parallel(total, threads, [&](int i) {
+        Page &p = pages[i];
+        if (!p.words.empty())
+            p.text = squeeze(textContent(p, book->codes));
+        vector<Word>().swap(p.words);
+    });
+    return book;
+}
+
+static void convertPages(PaperDjVuBook &book, int limit, int threads, bool background) {
+    const int workers = std::max(1, std::min(threads, limit)); // `limit` is shared from here on
+    // Nearest waiting page to the one being read, or -1. Later pages go first.
+    auto take = [&]() -> int {
+        std::lock_guard<std::mutex> hold(book.lock);
+        if (book.stopped || limit <= 0)
+            return -1;
+        for (int d = 0; d < book.readable; d++)
+            for (int i : {book.focus + d, book.focus - d})
+                if (i >= 0 && i < book.readable && book.state[i] == PaperDjVuBook::Waiting) {
+                    book.state[i] = PaperDjVuBook::Working;
+                    limit--;
+                    return i;
+                }
+        return -1;
+    };
+    vector<std::thread> pool;
+    for (int t = 0; t < workers; t++)
+        pool.emplace_back([&] {
+            pthread_set_qos_class_self_np(background ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED, 0);
+            for (int i; (i = take()) >= 0;) {
+                Picture picture;
+                try {
+                    picture.ok = draw(book.doc, i, picture);
+                } catch (...) {
+                    picture = Picture();
+                }
+                picture.cut = PaperPageIsCut(book.doc, i);
+                std::lock_guard<std::mutex> hold(book.lock);
+                book.sound += picture.ok;
+                book.pages[book.slot[i]].picture = std::move(picture);
+                book.state[i] = PaperDjVuBook::Ready;
+                book.done++;
             }
         });
     for (auto &t : pool)
         t.join();
-    if (stop || done < readable)
-        return nullptr;
-    const Page *sound = nullptr;
-    for (auto &p : pages)
-        if (p.ok) {
-            sound = &p;
-            break;
-        }
-    if (!sound)
-        return nullptr;
-    for (auto &p : pages)
-        if (!p.ok && p.w == 612 && p.h == 792 && p.dpi == 72) {
-            p.w = sound->w;
-            p.h = sound->h;
-            p.dpi = sound->dpi;
-            p.rotate = sound->rotate;
-        }
+}
+
+/// `ready` receives one byte per listed page. `final` gives up the pictures while writing them.
+static CFDataRef writeBook(PaperDjVuBook &book, bool final, unsigned char *ready, DjVuPDFStats *stats) {
+    int total = book.total, readable = book.readable;
+    vector<int> &slot = book.slot;
+    vector<Page> &pages = book.pages;
+    djvu_ctx *ctx = book.ctx;
+    vector<char> has(total, 1); // listed pages that are not in the file have nothing to wait for
+    {
+        std::lock_guard<std::mutex> hold(book.lock);
+        if (book.released || (final && (book.done < readable || !book.sound)))
+            return nullptr;
+        for (int i = 0; i < readable; i++)
+            has[slot[i]] = book.state[i] == PaperDjVuBook::Ready;
+        book.released = final;
+    }
+    if (ready)
+        std::copy(has.begin(), has.end(), ready);
+    static const Picture blank;
     std::unique_ptr<djvu_outline_item, std::function<void(djvu_outline_item *)>> outline(
-        djvu_doc_outline(doc), [ctx](djvu_outline_item *o) {
+        djvu_doc_outline(book.doc), [ctx](djvu_outline_item *o) {
             if (o)
                 djvu_outline_destroy(ctx, o);
         });
@@ -393,12 +583,12 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
     vector<int> ids;
     for (int i = 0; i < total; i++)
         ids.push_back(w.reserve());
-    std::map<std::u16string, int> codes;
     string kids;
-    DjVuPDFStats s = {total, 0, 0, 0, 0, 0};
+    DjVuPDFStats s = {total, 0, 0, 0, 0};
     for (int i = 0; i < total; i++) {
-        Page &p = pages[i];
-        double k = 72.0 / p.dpi, W = p.w * k, H = p.h * k;
+        Page &page = pages[i];
+        const Picture &p = has[i] ? page.picture : blank;
+        double k = 72.0 / page.dpi, W = page.w * k, H = page.h * k;
         string res, c;
         if (!p.ok || p.cut)
             s.failed++;
@@ -432,78 +622,14 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
             res += "/F " + str(id) + " 0 R ";
             c += place + "/F Do Q\n";
         }
-        if (!p.words.empty()) {
-            c += "BT 3 Tr\n";
-            auto emit = [&](const std::u16string &t, double x0, double y0, double x1, double y1) {
-                string h;
-                int n = 0;
-                char b[8];
-                for (size_t j = 0; j < t.size(); j++) {
-                    std::u16string g(1, t[j]);
-                    if (t[j] >= 0xD800 && t[j] < 0xDC00 && j + 1 < t.size())
-                        g += t[++j];
-                    auto it = codes.find(g);
-                    if (it == codes.end()) {
-                        if (codes.size() >= 65000)
-                            continue;
-                        it = codes.emplace(g, (int)codes.size() + 1).first;
-                    }
-                    snprintf(b, sizeof b, "%04X", it->second);
-                    h += b;
-                    n++;
-                }
-                double size = (y1 - y0) * k;
-                if (!n || size <= 0 || x1 <= x0)
-                    return;
-                c += "/T " + num(size) + " Tf " + num(100 * (x1 - x0) * k / (n * size)) + " Tz 1 0 0 1 " +
-                     num(x0 * k) + " " + num(y0 * k + 0.2 * size) + " Tm <" + h + "> Tj\n";
-            };
-            for (size_t j = 0; j < p.words.size(); j++) {
-                const Word &a = p.words[j];
-                double bw = a.x1 - a.x0, bh = a.y1 - a.y0;
-                vector<std::u16string> g;
-                for (size_t q = 0; q < a.text.size(); q++) {
-                    g.emplace_back(1, a.text[q]);
-                    if (a.text[q] >= 0xD800 && a.text[q] < 0xDC00 && q + 1 < a.text.size())
-                        g.back() += a.text[++q];
-                }
-                if (g.size() > 1 && bh > bw * 1.5 && a.text[0] >= 0x2E80) {
-                    for (size_t q = 0; q < g.size(); q++)
-                        emit(g[q], a.x0, a.y1 - bh * (q + 1) / g.size(), a.x1, a.y1 - bh * q / g.size());
-                    continue;
-                }
-                auto han = [](char16_t c) {
-                    return c >= 0x2E80 && c < 0xFB00;
-                };
-                std::u16string run = a.text;
-                while (j + 1 < p.words.size()) {
-                    const Word &n = p.words[j + 1];
-                    if (n.x0 != a.x0 || n.x1 != a.x1 || n.y0 != a.y0 || n.y1 != a.y1)
-                        break;
-                    if (!han(run.back()) || !han(n.text[0]))
-                        run += u' ';
-                    run += n.text;
-                    j++;
-                }
-                bool gap = false;
-                if (j + 1 < p.words.size()) {
-                    const Word &n = p.words[j + 1];
-                    gap = n.x0 - a.x1 > 0.1 * bh;
-                    if (!gap && n.x0 >= a.x0 && n.y0 < a.y1 && n.y1 > a.y0 && !han(run.back()) &&
-                        !han(n.text[0]))
-                        run += u' ';
-                }
-                emit(run, a.x0, a.y0, a.x1, a.y1);
-                if (gap) {
-                    const Word &n = p.words[j + 1];
-                    if (n.x0 - a.x1 > 0.1 * bh && n.y0 < a.y1 && n.y1 > a.y0)
-                        emit(u" ", a.x1, a.y0, n.x0, a.y1);
-                }
-            }
-            c += "ET\n";
+        if (!has[i]) { // three grey dots: this page is still being prepared
+            c += "q 0.8 g ";
+            for (int d = -1; d <= 1; d++)
+                c += num(W / 2 + d * 14 - 3) + " " + num(H / 2 - 3) + " 6 6 re ";
+            c += "f Q\n";
         }
         string annots;
-        for (auto &l : p.links) {
+        for (auto &l : page.links) {
             int to = l.page;
             bool web = l.url.compare(0, 7, "http://") == 0 || l.url.compare(0, 8, "https://") == 0 ||
                        l.url.compare(0, 7, "mailto:") == 0;
@@ -517,14 +643,18 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
                           " >>");
             annots += str(id) + " 0 R ";
         }
-        int content = w.reserve();
+        int content = w.reserve(), text = page.text.empty() ? 0 : w.reserve();
         w.deflated(content, "", c);
+        if (text)
+            w.compressed(text, "", page.text);
         w.put(ids[i], "<< /Type /Page /Parent " + str(tree) + " 0 R /MediaBox [0 0 " + num(W) + " " + num(H) +
-                          "] /Rotate " + str(p.rotate) + " /Resources << /XObject << " + res +
-                          ">> /Font << /T " + str(font) + " 0 R >> >> /Contents " + str(content) + " 0 R" +
+                          "] /Rotate " + str(page.rotate) + " /Resources << /XObject << " + res +
+                          ">> /Font << /T " + str(font) + " 0 R >> >> /Contents [" + str(content) + " 0 R" +
+                          (text ? " " + str(text) + " 0 R]" : "]") +
                           (annots.empty() ? "" : " /Annots [" + annots + "]") + " >>");
         kids += str(ids[i]) + " 0 R ";
-        p = Page();
+        if (final)
+            page.picture = Picture();
     }
     w.put(tree, "<< /Type /Pages /Count " + str(total) + " /Kids [" + kids + "] >>");
     w.put(
@@ -548,7 +678,7 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
         n = 0;
         block.clear();
     };
-    for (auto &it : codes) {
+    for (auto &it : book.codes) {
         snprintf(b, sizeof b, "<%04X> <", it.second);
         block += b + hex(it.first) + ">\n";
         if (++n == 100)
@@ -608,13 +738,48 @@ static CFDataRef convert(const char *path, int threads, bool (*progress)(int, in
     return CFDataCreate(nullptr, (const UInt8 *)w.out.data(), w.out.size());
 }
 
-CFDataRef DjVuCreatePDF(const char *path, int threads, bool (*progress)(int, int, void *), void *context,
-                        DjVuPDFStats *stats) {
-    if (stats)
-        *stats = {};
+// C++ errors must not reach Swift.
+PaperDjVuBook *PaperDjVuOpen(const char *path, int threads, int *needsOtherFiles) {
+    if (needsOtherFiles)
+        *needsOtherFiles = 0;
     try {
-        return convert(path, threads, progress, context, stats);
+        return openBook(path, threads, needsOtherFiles).release();
     } catch (...) {
         return nullptr;
-    } // C++ errors must not reach Swift
+    }
+}
+void PaperDjVuClose(PaperDjVuBook *book) {
+    delete book;
+}
+void PaperDjVuConvert(PaperDjVuBook *book, int limit, int threads, bool background) {
+    try {
+        convertPages(*book, limit, threads, background);
+    } catch (...) {
+    }
+}
+void PaperDjVuStop(PaperDjVuBook *book) {
+    std::lock_guard<std::mutex> hold(book->lock);
+    book->stopped = true;
+}
+bool PaperDjVuSetFocus(PaperDjVuBook *book, int page) {
+    std::lock_guard<std::mutex> hold(book->lock);
+    int i = (int)(std::lower_bound(book->slot.begin(), book->slot.end(), page) - book->slot.begin());
+    book->focus = std::min(i, book->readable - 1);
+    return book->state[book->focus] == PaperDjVuBook::Ready;
+}
+bool PaperDjVuIsConverted(PaperDjVuBook *book, int page) {
+    std::lock_guard<std::mutex> hold(book->lock);
+    auto i = std::lower_bound(book->slot.begin(), book->slot.end(), page);
+    return i == book->slot.end() || *i != page || book->state[i - book->slot.begin()] == PaperDjVuBook::Ready;
+}
+PaperDjVuProgress PaperDjVuGetProgress(PaperDjVuBook *book) {
+    std::lock_guard<std::mutex> hold(book->lock);
+    return {book->total, book->readable, book->done, book->sound};
+}
+CFDataRef PaperDjVuCopyPDF(PaperDjVuBook *book, bool final, unsigned char *ready, DjVuPDFStats *stats) {
+    try {
+        return writeBook(*book, final, ready, stats);
+    } catch (...) {
+        return nullptr;
+    }
 }

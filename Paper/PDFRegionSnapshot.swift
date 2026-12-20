@@ -137,7 +137,7 @@ struct PDFRegionSnapshot: Codable {
     }
 }
 
-final class PaperImageAnnotation: PDFAnnotation {
+final class PaperImageAnnotation: PDFAnnotation, RebuildableAnnotation {
     private static let payloadKey = PDFAnnotationKey(rawValue: "/BodhiPDFImageV1")
     private var image: CGImage?
     private var imageRotation = 0
@@ -160,6 +160,15 @@ final class PaperImageAnnotation: PDFAnnotation {
         super.init(coder: coder)
         image = Self.readSnapshot(from: self)?.cgImage
         imageRotation = ((Self.readSnapshot(from: self)?.pageRotation ?? 0) % 360 + 360) % 360
+    }
+
+    func rebuilt() -> PDFAnnotation? {
+        guard let snapshot = Self.readSnapshot(from: self) else { return nil }
+        let new = PaperImageAnnotation(snapshot: snapshot, bounds: bounds)
+        if let name = value(forAnnotationKey: .name) { new.setValue(name, forAnnotationKey: .name) }
+        new.shouldDisplay = shouldDisplay
+        new.shouldPrint = shouldPrint
+        return new
     }
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {

@@ -11,10 +11,11 @@ struct DjVuRegression {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let seen = Percentages()
-        let result = try await DjVuDocument.convert(sample) { seen.add($0) }
-        precondition(result.pageCount == 3 && result.failedPageCount == 0)
-        precondition(seen.values == seen.values.sorted() && seen.values.last == 100, "progress \(seen.values)")
+        let (book, result) = try await DjVuDocument.open(sample, at: 1)
+        precondition(book.pageCount == 3 && result.isFinal && result.failedPageCount == 0)
+        precondition(book.isComplete && book.percent == 100 && (1...3).allSatisfy(result.shows))
+        let again = await book.makeVersion()
+        precondition(again == nil, "the final version was made twice")
         let document = PDFDocument(data: result.pdf)!
         precondition(document.pageCount == 3)
 
@@ -58,12 +59,14 @@ struct DjVuRegression {
         let after = try Data(contentsOf: sample)
         precondition(after == before)
 
+        try await openInSteps(sample)
+
         // A cut file keeps its page count and says how many pages are bad
         let cut = root.appendingPathComponent("cut.djvu")
         let pages = offsets(of: "FORM", in: before)
         try before.prefix(pages[2] + 2).write(to: cut)
-        let partial = try await DjVuDocument.convert(cut) { _ in }
-        precondition(partial.pageCount == 3 && partial.failedPageCount >= 2, "\(partial.failedPageCount)")
+        let (_, partial) = try await DjVuDocument.open(cut, at: 1)
+        precondition(partial.isFinal && partial.failedPageCount >= 2, "\(partial.failedPageCount)")
         precondition(PDFDocument(data: partial.pdf)!.pageCount == 3)
 
         // Files that cannot be opened
@@ -79,16 +82,70 @@ struct DjVuRegression {
         await expect(.needsOtherFiles, indirect)
 
         // Cancelling
-        let task = Task { try await DjVuDocument.convert(sample) { _ in } }
+        let task = Task { try await DjVuDocument.open(sample, at: 1) }
         task.cancel()
         do { _ = try await task.value; preconditionFailure("cancelled conversion returned a document") } catch is CancellationError {}
 
         precondition(DjVuDocument.matches(URL(fileURLWithPath: "/a/B.DJV")) && !DjVuDocument.matches(saved))
-        print("PASS DjVu conversion, text, links, outline, colours, rotation, saving, damaged files and cancelling")
+        print("PASS DjVu conversion, text, links, outline, colours, rotation, saving, damaged files, cancelling and opening in steps")
+    }
+
+    /// A long book opens with the page being read; the rest follows without losing what was done meanwhile.
+    static func openInSteps(_ sample: URL) async throws {
+        let (book, first) = try await DjVuDocument.open(sample, at: 2, step: 1, patience: .zero)
+        precondition(book.pageCount == 3 && !first.isFinal && !book.isComplete)
+        precondition(first.shows(2) && !first.shows(1) && !first.shows(3), "the page being read comes first")
+        let early = PDFDocument(data: first.pdf)!
+        precondition(early.pageCount == 3)
+
+        // Everything but the pictures is there from the start
+        precondition(early.page(at: 0)!.string!.contains("Hello DjVu") && early.page(at: 2)!.rotation == 270)
+        precondition(early.outlineRoot?.numberOfChildren == 2)
+        precondition(colors(early.page(at: 0)!).black == 0 && colors(early.page(at: 1)!).red > 500)
+
+        // Jumping elsewhere
+        book.setFocus(3)
+        await book.convert(pages: 1, urgently: false)
+        precondition(book.isConverted(3) && !book.isConverted(1) && !book.isComplete)
+
+        // A version can be written while pages are being converted
+        async let rest: Void = book.convert(pages: .max, urgently: true)
+        let middle = await book.makeVersion()
+        await rest
+        precondition(middle?.shows(3) == true)
+        var last = middle!
+        if !last.isFinal { last = (await book.makeVersion())! }
+        precondition(last.isFinal && last.failedPageCount == 0 && (1...3).allSatisfy(last.shows))
+        let final = PDFDocument(data: last.pdf)!
+        for index in 0..<3 {
+            let a = early.page(at: index)!, b = final.page(at: index)!
+            precondition(a.string == b.string && a.bounds(for: .mediaBox) == b.bounds(for: .mediaBox) && a.rotation == b.rotation)
+            precondition(a.annotations.map(\.bounds) == b.annotations.map(\.bounds))
+        }
+        precondition(colors(final.page(at: 0)!).black > 500)
+
+        // What the reader did is repeated and can be saved; links are not doubled
+        let page = early.page(at: 0)!, links = page.annotations.count
+        let note = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 50, height: 20), forType: .square, withProperties: nil)
+        page.addAnnotation(note)
+        let selection = early.findString("漢字", withOptions: [])[0]
+        let handover = PDFDocumentHandover(from: early, to: final)
+        let moved = final.page(at: 0)!
+        precondition(moved.annotations.count == links + 1 && handover.annotation(for: note).page === moved && handover.page(for: page) === moved)
+        let saved = PDFDocument(data: final.dataRepresentation()!)!
+        precondition(saved.page(at: 0)!.annotations.map(\.type).filter { $0 == "Square" }.count == 1, "the annotation was not saved")
+        let found = handover.selection(for: selection)
+        precondition(found.string == "漢字" && found.pages.first === moved)
+
+        // Closing a tab
+        let (closed, _) = try await DjVuDocument.open(sample, at: 1, step: 1, patience: .zero)
+        closed.stop()
+        await closed.convert(pages: .max, urgently: true)
+        precondition(!closed.isComplete)
     }
 
     static func expect(_ expected: DjVuDocument.ConversionError, _ url: URL) async {
-        do { _ = try await DjVuDocument.convert(url) { _ in }; preconditionFailure("opened \(url.lastPathComponent)") } catch {
+        do { _ = try await DjVuDocument.open(url, at: 1); preconditionFailure("opened \(url.lastPathComponent)") } catch {
             precondition(error as? DjVuDocument.ConversionError == expected, "\(url.lastPathComponent): \(error)")
         }
     }
@@ -126,11 +183,4 @@ struct DjVuRegression {
         } }
         return (black, red, blue)
     }
-}
-
-nonisolated final class Percentages: @unchecked Sendable {
-    private let lock = NSLock()
-    private var list: [Int] = []
-    var values: [Int] { lock.withLock { list } }
-    func add(_ value: Int) { lock.withLock { list.append(value) } }
 }

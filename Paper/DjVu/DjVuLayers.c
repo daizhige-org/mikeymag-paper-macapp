@@ -165,8 +165,12 @@ int PaperLayersDecode(djvu_doc *doc, int page, PaperLayers *out) {
     }
     rc = 0;
 done:
-    if (mask)
+    if (mask) {
+        /* This looks through the shared dictionaries, which another thread may be adding to. */
+        djvu_dict_lock(doc->ctx);
         djvu_doc_jb2_mask_release(doc, mask, owned);
+        djvu_dict_unlock(doc->ctx);
+    }
     if (rc)
         PaperLayersFree(out);
     return rc;

@@ -39,6 +39,18 @@ final class PDFPresentationController: NSObject, NSWindowDelegate {
 
     func close() { window?.close() }
 
+    /// The page (from 1) on screen, if `document` is being presented.
+    func pageNumber(in document: PDFDocument) -> Int? {
+        guard let slides = window?.contentView as? PresentationSlideView, slides.document === document else { return nil }
+        return slides.pageIndex + 1
+    }
+
+    /// `next` must have the same pages as `document`.
+    func replace(_ document: PDFDocument, with next: PDFDocument) {
+        guard let slides = window?.contentView as? PresentationSlideView, slides.document === document else { return }
+        slides.document = next
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
@@ -55,7 +67,7 @@ private final class PresentationWindow: NSWindow {
 }
 
 final class PresentationSlideView: NSView {
-    let document: PDFDocument
+    var document: PDFDocument { didSet { needsDisplay = true } }
     private(set) var pageIndex: Int
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }

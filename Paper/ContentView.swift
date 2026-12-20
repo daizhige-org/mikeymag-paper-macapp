@@ -30,9 +30,21 @@ private struct OpenPDFTab: Identifiable {
 
     /// The reader shows a PDF made from this file. Never write that PDF back over the DjVu file.
     var isDjVu: Bool { realtime == nil && DjVuDocument.matches(url) }
+    /// Set until `document` is the complete book. Such a document must not be saved.
+    var conversion: DjVuTabConversion? = nil
 }
 
-/// A DjVu file that is waiting to be converted, or is being converted now.
+/// The unfinished part of a DjVu tab.
+private struct DjVuTabConversion {
+    let book: DjVuConversion
+    /// What the tab shows now.
+    var shown: DjVuConversion.Version
+    /// The complete book, waiting for a moment when the reader is not drawing, typing or scrolling.
+    var final: DjVuConversion.Version?
+    var hasFailed = false
+}
+
+/// A DjVu file whose first pages are not ready yet.
 private struct PendingDjVu: Identifiable {
     let id: String
     let url: URL
@@ -159,6 +171,10 @@ struct ContentView: View {
     @State private var isSavingPDF = false
     @State private var sessionBeforeQuit: ReaderSession?
     @State private var pendingDjVu: [PendingDjVu] = []
+    /// Converts the rest of the books that are already open.
+    @State private var djvuRestTask: Task<Void, Never>?
+    /// The tab that waits for its complete book in order to be saved.
+    @State private var djvuSavingTabID: String?
     @State private var djvuPercent = 0
     @State private var recentFiles = RecentFileStore().load()
     @State private var djvuTask: Task<Void, Never>?
@@ -414,9 +430,13 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
-                if let item = pendingDjVu.first {
-                    DjVuOpeningView(filename: item.url.lastPathComponent, percent: djvuPercent,
+                if let id = djvuSavingTabID {
+                    DjVuOpeningView(title: "正在转换其余页面，完成后保存", percent: djvuPercent, cancel: { djvuSavingTabID = nil })
+                        .id(id)
+                } else if let item = pendingDjVu.first {
+                    DjVuOpeningView(title: "正在打开 \(item.url.lastPathComponent)", percent: nil,
                                     waitingCount: pendingDjVu.count - 1, cancel: cancelCurrentDjVu)
+                        .id(item.id)
                 }
             }
             }
@@ -448,6 +468,7 @@ struct ContentView: View {
                 searchResults = []
                 return
             }
+            guard completedSearch != query else { return }
             try? await Task.sleep(for: .milliseconds(130))
             guard !Task.isCancelled, searchQuery == query else { return }
             let matches = await findSearchMatches(in: document, query: query)
@@ -631,7 +652,7 @@ struct ContentView: View {
     /// Saves a DjVu tab as a new PDF and moves the tab to that PDF. Returns the new tab ID, or nil if nothing was saved.
     @discardableResult
     private func saveDjVuTabAsPDF(_ tabID: String) async -> String? {
-        guard !isSavingPDF, let document = openPDFTabs.first(where: { $0.id == tabID })?.document else { return nil }
+        guard !isSavingPDF, var document = openPDFTabs.first(where: { $0.id == tabID })?.document else { return nil }
         isSavingPDF = true
         defer { isSavingPDF = false }
         finishAnnotationEdits(for: document)
@@ -661,6 +682,8 @@ struct ContentView: View {
             return nil
         }
         let access = PDFFileAccess([target])
+        guard let complete = await completeDjVu(tabID) else { return nil }
+        document = complete
         do {
             try PDFDocumentStore.write(document, to: target)
         } catch {
@@ -883,23 +906,19 @@ struct ContentView: View {
         openNextDjVu()
     }
 
-    /// Converts one file at a time: a large book already uses all cores and much memory.
+    /// Opens one file at a time, with the pages around the reading position first.
     private func openNextDjVu() {
         guard djvuTask == nil, let item = pendingDjVu.first else { return }
-        djvuPercent = 0
         djvuTask = Task { @MainActor in
             do {
-                let result = try await DjVuDocument.convert(item.url) { percent in
-                    Task { @MainActor in
-                        if pendingDjVu.first?.id == item.id { djvuPercent = max(djvuPercent, percent) }
-                    }
-                }
+                let page = item.savedPage ?? savedPageNumber(for: item.id)
+                let (book, version) = try await DjVuDocument.open(item.url, at: page)
                 // Do not change tabs under a save or close question.
                 while pendingCloseAction != nil || isSavingPDF { try await Task.sleep(for: .milliseconds(150)) }
-                guard let document = PDFDocument(data: result.pdf), document.pageCount > 0 else {
+                guard let document = PDFDocument(data: version.pdf), document.pageCount > 0 else {
                     throw DjVuDocument.ConversionError.unreadable
                 }
-                finishDjVu(item.id, document: document, failedPageCount: result.failedPageCount)
+                finishDjVu(item.id, document: document, book: book, version: version)
             } catch is CancellationError {
                 pendingDjVu.removeAll { $0.id == item.id }
             } catch {
@@ -911,7 +930,7 @@ struct ContentView: View {
         }
     }
 
-    private func finishDjVu(_ id: String, document: PDFDocument, failedPageCount: Int) {
+    private func finishDjVu(_ id: String, document: PDFDocument, book: DjVuConversion, version: DjVuConversion.Version) {
         // Read the item again: the reader may have asked for a background tab meanwhile.
         guard let index = pendingDjVu.firstIndex(where: { $0.id == id }) else { return }
         let item = pendingDjVu.remove(at: index)
@@ -920,7 +939,8 @@ struct ContentView: View {
                              sessionBookmark: ReaderSession.Tab.bookmark(for: item.url) ?? item.bookmark,
                              currentPageNumber: min(max(1, page), document.pageCount), totalPageCount: document.pageCount,
                              pageHistory: [], hasUnsavedChanges: false,
-                             favorites: pageFavoriteStore.favorites(for: id, maxPageCount: document.pageCount))
+                             favorites: pageFavoriteStore.favorites(for: id, maxPageCount: document.pageCount),
+                             conversion: version.isFinal ? nil : DjVuTabConversion(book: book, shown: version))
         if restoredTabOrder[id] != nil, openPDFTabs.count < maximumOpenPDFTabCount {
             openPDFTabs.insert(tab, at: restoredIndex(for: id, among: openPDFTabs.map(\.id)))
             if item.selects || selectedPDFTabID == nil {
@@ -931,10 +951,124 @@ struct ContentView: View {
         } else if item.selects {
             addPDFTab(tab)
         }
-        if failedPageCount > 0 {
-            fileError = FileError(title: "部分页面无法读取",
-                                  message: "\(item.url.lastPathComponent) 已损坏，\(document.pageCount) 页中有 \(failedPageCount) 页空白或不完整。")
+        reportDamagedPages(in: version, of: document, at: item.url)
+        convertRestOfDjVus()
+    }
+
+    private func reportDamagedPages(in version: DjVuConversion.Version, of document: PDFDocument, at url: URL) {
+        guard version.failedPageCount > 0 else { return }
+        fileError = FileError(title: "部分页面无法读取",
+                              message: "\(url.lastPathComponent) 已损坏，\(document.pageCount) 页中有 \(version.failedPageCount) 页空白或不完整。")
+    }
+
+    /// Converts the remaining pages of all open books in small steps: first the book that is being saved,
+    /// then the one on screen, starting at the page being read.
+    private func convertRestOfDjVus() {
+        guard djvuRestTask == nil else { return }
+        djvuRestTask = Task { @MainActor in
+            while true {
+                let open = openPDFTabs.filter { $0.conversion?.hasFailed == false }
+                guard !open.isEmpty else { break }
+                let unfinished = open.filter { $0.conversion?.final == nil }
+                if let tab = unfinished.first(where: { $0.id == djvuSavingTabID })
+                    ?? unfinished.first(where: { $0.id == selectedPDFTabID }) ?? unfinished.first,
+                   let book = tab.conversion?.book {
+                    book.setFocus(visibleDjVuPages(of: tab).first ?? tab.currentPageNumber)
+                    let urgent = tab.id == djvuSavingTabID
+                    await book.convert(pages: DjVuConversion.allThreads * (urgent ? 4 : 1), urgently: urgent)
+                    if urgent { djvuPercent = book.percent }
+                    await updateDjVu(book)
+                } else {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                for id in openPDFTabs.filter({ $0.conversion?.final != nil }).map(\.id) { showFinalDjVu(id) }
+            }
+            djvuRestTask = nil
         }
+    }
+
+    private func visibleDjVuPages(of tab: OpenPDFTab) -> [Int] {
+        guard tab.id == selectedPDFTabID else { return [] }
+        if let page = presentation.pageNumber(in: tab.document) { return [page] }
+        guard let view = displaySession.view, view.document === tab.document else { return [] }
+        return view.visiblePages.map { tab.document.index(for: $0) + 1 }
+    }
+
+    /// Finishes the book when all pages are converted. Before that, makes a new version only if the
+    /// reader is at, or next to, a page that is converted but not shown yet.
+    private func updateDjVu(_ book: DjVuConversion) async {
+        func tab() -> OpenPDFTab? { openPDFTabs.first { $0.conversion?.book === book } }
+        guard let current = tab(), let shown = current.conversion?.shown else { return }
+        let visible = visibleDjVuPages(of: current)
+        let nearby = visible.isEmpty ? [] : Set(visible + [visible.min()! - 1, visible.max()! + 1])
+        let canShow = !isSavingPDF && pendingCloseAction == nil && displaySession.view?.canContinueInOtherVersion == true
+        guard book.isComplete || (canShow && nearby.contains { !shown.shows($0) && book.isConverted($0) }) else { return }
+        let version = await book.makeVersion()
+        guard let index = openPDFTabs.firstIndex(where: { $0.conversion?.book === book }) else { return }
+        if let version, version.isFinal {
+            openPDFTabs[index].conversion?.final = version
+        } else if let version {
+            if canExchangeDjVu(openPDFTabs[index]) { showDjVuVersion(version, in: openPDFTabs[index].id) }
+        } else if book.isComplete {
+            openPDFTabs[index].conversion?.hasFailed = true
+            fileError = FileError(title: "无法转换 DjVu", message: "\(openPDFTabs[index].url.lastPathComponent)\n请关闭后重新打开。")
+        }
+    }
+
+    private func canExchangeDjVu(_ tab: OpenPDFTab) -> Bool {
+        guard !FinalTextRendering.isPending(for: tab.document) else { return false }
+        if tab.id == djvuSavingTabID { return true }
+        guard !isSavingPDF, pendingCloseAction == nil else { return false }
+        return tab.id != selectedPDFTabID || displaySession.view?.document !== tab.document
+            || displaySession.view?.canContinueInOtherVersion == true
+    }
+
+    private func showFinalDjVu(_ id: String) {
+        guard let tab = openPDFTabs.first(where: { $0.id == id }), let final = tab.conversion?.final,
+              canExchangeDjVu(tab) else { return }
+        showDjVuVersion(final, in: id)
+    }
+
+    /// Exchanges the document of a tab. Everything the reader did in it moves to the new one.
+    private func showDjVuVersion(_ version: DjVuConversion.Version, in id: String) {
+        guard let index = openPDFTabs.firstIndex(where: { $0.id == id }) else { return }
+        let old = openPDFTabs[index].document
+        guard let next = PDFDocument(data: version.pdf), next.pageCount == old.pageCount else {
+            openPDFTabs[index].conversion?.hasFailed = true
+            return
+        }
+        let view = displaySession.view?.document === old ? displaySession.view : nil
+        let handover = view?.continueInOtherVersion(next) ?? PDFDocumentHandover(from: old, to: next)
+        presentation.replace(old, with: next)
+        openPDFTabs[index].document = next
+        if version.isFinal {
+            openPDFTabs[index].conversion = nil
+            reportDamagedPages(in: version, of: next, at: openPDFTabs[index].url)
+        } else {
+            openPDFTabs[index].conversion?.shown = version
+        }
+        guard pdfDocument === old else { return }
+        if let query = completedSearch, query == searchQuery {
+            searchResults = searchResults.map {
+                PDFSearchMatch(id: $0.id, pageNumber: $0.pageNumber, snippet: $0.snippet, matchedText: $0.matchedText,
+                               selection: handover.selection(for: $0.selection))
+            }
+            completedSearch = PDFSearchQuery(document: next, text: query.text, mode: query.mode)
+        }
+        pdfDocument = next
+    }
+
+    /// Waits until a tab has the complete book. nil if the reader cancelled or it could not be converted.
+    private func completeDjVu(_ id: String) async -> PDFDocument? {
+        djvuPercent = openPDFTabs.first { $0.id == id }?.conversion?.book.percent ?? 100
+        djvuSavingTabID = id
+        defer { djvuSavingTabID = nil }
+        while let tab = openPDFTabs.first(where: { $0.id == id }) {
+            guard let conversion = tab.conversion else { return tab.document }
+            guard djvuSavingTabID == id, !conversion.hasFailed else { return nil }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return nil
     }
 
     private func cancelCurrentDjVu() {
@@ -1066,6 +1200,7 @@ struct ContentView: View {
         if let oldestIndex = openPDFTabs.firstIndex(where: { $0.id == oldestTabID }) {
             let realtime = openPDFTabs[oldestIndex].realtime
             openPDFTabs[oldestIndex].livePreview?.stop()
+            openPDFTabs[oldestIndex].conversion?.book.stop()
             openPDFTabs.remove(at: oldestIndex)
             realtime?.connection.stopPreview()
         }
@@ -1133,6 +1268,7 @@ struct ContentView: View {
 
         let closedRealtime = openPDFTabs[closingIndex].realtime
         openPDFTabs[closingIndex].livePreview?.stop()
+        openPDFTabs[closingIndex].conversion?.book.stop()
         openPDFTabs.remove(at: closingIndex)
 
         if wasSelected {

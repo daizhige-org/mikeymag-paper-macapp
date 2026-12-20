@@ -119,6 +119,9 @@ struct PDFKitView: NSViewRepresentable {
                 pdfView.autoScales = true
                 trackingView?.rebuildTrackedInkStrokes()
             }
+        }
+        if context.coordinator.highlightedDocument !== document {
+            context.coordinator.highlightedDocument = document
             context.coordinator.lastSearchHighlightSignature = "document-changed"
         }
 
@@ -286,6 +289,7 @@ struct PDFKitView: NSViewRepresentable {
         var lastHandledPageCommandID: Int = -1
         var lastHandledSearchNavigationCommandID: Int = -1
         var lastSearchHighlightSignature: String = ""
+        weak var highlightedDocument: PDFDocument?
 
         private var isObserving: Bool = false
 
@@ -500,6 +504,7 @@ final class TrackingPDFView: PDFView {
     private var pendingLinkPreview: InternalLinkPreviewTarget?
     private var linkPreviewTimer: Timer?
     private weak var observedLinkPreviewClipView: NSClipView?
+    private var lastViewportMove: TimeInterval = 0
     private let linkPreviewDelay: TimeInterval = 0.7
 
     private var isAnnotationDrawingTool: Bool {
@@ -710,7 +715,7 @@ final class TrackingPDFView: PDFView {
         regionSelection?.layoutSelection()
     }
 
-    func prepareForDocumentChange() {
+    func prepareForDocumentChange(keepingUndo: Bool = false) {
         laserPointer?.clear()
         needsRestoredViewportRedraw = false
         nearbyTextSelectionStart = nil
@@ -724,7 +729,7 @@ final class TrackingPDFView: PDFView {
         regionSelection?.clear()
         drawingOverlay?.discardAll()
         hideLinkPreview()
-        annotationUndoStack.removeAll()
+        if !keepingUndo { annotationUndoStack.removeAll() }
     }
 
     func finishAnnotationEditsForSave() {
@@ -749,7 +754,36 @@ final class TrackingPDFView: PDFView {
         !textAnnotations.isEditing && !textAnnotations.isMoving && !imageInteraction.isDragging
     }
 
-    func reloadPreservingViewport(_ replacement: PDFDocument) {
+    /// Whether the document can be exchanged now without disturbing the reader's hand.
+    var canContinueInOtherVersion: Bool {
+        canReloadFromDisk && NSEvent.pressedMouseButtons == 0 &&
+            ProcessInfo.processInfo.systemUptime - lastViewportMove > 0.25
+    }
+
+    /// Exchanges the document for another version of the same book. Annotations, undo and the
+    /// text selection move along.
+    func continueInOtherVersion(_ next: PDFDocument) -> PDFDocumentHandover? {
+        guard let document else { return nil }
+        let wasUpdating = isUpdatingFromSwiftUI
+        isUpdatingFromSwiftUI = true
+        defer { isUpdatingFromSwiftUI = wasUpdating }
+        let selection = currentSelection
+        var handover: PDFDocumentHandover?
+        reloadPreservingViewport(next) {
+            let moved = PDFDocumentHandover(from: document, to: next)
+            self.annotationUndoStack = self.annotationUndoStack.map { $0.moved(by: moved) }
+            let strokes = self.trackedInkStrokes.values.map { $0.moved(by: moved) }
+            self.trackedInkStrokes = Dictionary(strokes.map { (ObjectIdentifier($0.annotation), $0) }, uniquingKeysWith: { $1 })
+            handover = moved
+        }
+        if let selection, let handover, !selection.pages.isEmpty {
+            setCurrentSelection(handover.selection(for: selection), animate: false)
+        }
+        return handover
+    }
+
+    /// `handover` brings the annotations. Without it, they are read from the new document and undo starts afresh.
+    func reloadPreservingViewport(_ replacement: PDFDocument, handover: (() -> Void)? = nil) {
         let viewport = visiblePDFViewport
         let anchor = CGPoint(x: viewport.midX, y: viewportY(0.15, in: viewport))
         let oldPage = page(for: anchor, nearest: true) ?? currentPage
@@ -761,7 +795,8 @@ final class TrackingPDFView: PDFView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        prepareForDocumentChange()
+        prepareForDocumentChange(keepingUndo: handover != nil)
+        handover?()
         document = replacement
         autoScales = fit
         if !fit { scaleFactor = zoom }
@@ -776,7 +811,7 @@ final class TrackingPDFView: PDFView {
                 place(point, on: page, at: anchor, horizontally: true)
             }
         }
-        rebuildTrackedInkStrokes()
+        if handover == nil { rebuildTrackedInkStrokes() } else { annotationOverlay().synchronizeAnnotations() }
         layoutPaperTint()
         observeScrollViewForLinkPreviewDismissal()
         bridgePDFTileRedraw()
@@ -2074,6 +2109,7 @@ final class TrackingPDFView: PDFView {
     }
 
     @objc private func linkPreviewViewportDidChange() {
+        lastViewportMove = ProcessInfo.processInfo.systemUptime
         laserPointer?.clear()
         if selectedAnnotationTool != .browse { window?.invalidateCursorRects(for: self) }
         scheduleReadingPositionUpdate()
@@ -5044,6 +5080,10 @@ private struct PDFAnnotationUndoItem {
         self.annotation = annotation
         self.annotationID = annotationID
     }
+
+    func moved(by handover: PDFDocumentHandover) -> Self {
+        Self(page: handover.page(for: page), annotation: handover.annotation(for: annotation), annotationID: annotationID)
+    }
 }
 
 private enum AnnotationUndoAction {
@@ -5056,6 +5096,32 @@ private enum AnnotationUndoAction {
     case changedAnnotationBounds(page: PDFPage, annotation: PDFAnnotation, previousBounds: CGRect)
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
     case erasedAnnotations(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke], removedAnnotations: [PDFAnnotationUndoItem])
+
+    func moved(by handover: PDFDocumentHandover) -> Self {
+        func move(_ page: PDFPage) -> PDFPage { handover.page(for: page) }
+        func move(_ strokes: [TrackedInkStroke]) -> [TrackedInkStroke] { strokes.map { $0.moved(by: handover) } }
+        func move(_ items: [PDFAnnotationUndoItem]) -> [PDFAnnotationUndoItem] { items.map { $0.moved(by: handover) } }
+        switch self {
+        case .addedAnnotations(let items):
+            return .addedAnnotations(move(items))
+        case .changedGeometricRectangle(let page, let annotation, let old, let new):
+            return .changedGeometricRectangle(page: move(page), annotation: handover.annotation(for: annotation), oldRect: old, newRect: new)
+        case .changedGeometricTriangle(let page, let annotation, let old, let new):
+            return .changedGeometricTriangle(page: move(page), annotation: handover.annotation(for: annotation), oldPoints: old, newPoints: new)
+        case .changedGeometricEllipse(let page, let annotation, let old, let new):
+            return .changedGeometricEllipse(page: move(page), annotation: handover.annotation(for: annotation), oldGeometry: old, newGeometry: new)
+        case .changedGeometricArrow(let page, let annotation, let old, let new):
+            return .changedGeometricArrow(page: move(page), annotation: handover.annotation(for: annotation), oldPoints: old, newPoints: new)
+        case .changedTextAnnotation(let page, let annotation, let previous):
+            return .changedTextAnnotation(page: move(page), annotation: handover.annotation(for: annotation), previous: previous)
+        case .changedAnnotationBounds(let page, let annotation, let previous):
+            return .changedAnnotationBounds(page: move(page), annotation: handover.annotation(for: annotation), previousBounds: previous)
+        case .erasedStrokes(let removed, let added):
+            return .erasedStrokes(removedStrokes: move(removed), addedStrokes: move(added))
+        case .erasedAnnotations(let removed, let added, let annotations):
+            return .erasedAnnotations(removedStrokes: move(removed), addedStrokes: move(added), removedAnnotations: move(annotations))
+        }
+    }
 }
 
 private enum GeometricRectangleCorner {
@@ -5192,6 +5258,10 @@ private struct TrackedInkStroke {
     let points: [CGPoint]
     let color: NSColor
     let lineWidth: CGFloat
+
+    func moved(by handover: PDFDocumentHandover) -> Self {
+        Self(page: handover.page(for: page), annotation: handover.annotation(for: annotation), points: points, color: color, lineWidth: lineWidth)
+    }
 }
 
 struct ZoomCommand {

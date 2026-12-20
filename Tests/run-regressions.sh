@@ -21,7 +21,7 @@ sources=(
     Paper/PDFRegionSelectionController.swift
     Paper/PDFRegionSnapshot.swift
     Paper/PDFImageInteraction.swift
-    Paper/PDFKitView.swift
+    Paper/PDFKitView.swift Paper/DjVu/PDFDocumentHandover.swift
     Paper/MathFormulaRenderer.swift
     Paper/MathTextAttachment.swift
     Paper/TextMarkup.swift
@@ -32,7 +32,7 @@ if [ "$#" -eq 0 ]; then
     set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
         PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression LaserPointerRegression ReaderWindowCloseRegression ReaderFileMenuRegression PDFAnnotationSaveRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
-        MathAnnotationRegression MathLayoutRegression DjVuRegression ReaderCursorRegression PinchZoomRegression
+        MathAnnotationRegression MathLayoutRegression DjVuRegression DocumentHandoverRegression ReaderCursorRegression PinchZoomRegression
 fi
 for test in "$@"; do
     compileSources=("${sources[@]}")
@@ -55,7 +55,7 @@ for test in "$@"; do
         # The decoder is C and C++; build it the way the app does.
         xcrun clang -c -O2 -std=gnu17 Paper/DjVu/DjVuLayers.c -o "$output/DjVuLayers.o"
         xcrun clang++ -c -O2 -std=gnu++20 Paper/DjVu/DjVuPDF.cpp -o "$output/DjVuPDF.o"
-        compileSources=(Paper/DjVu/DjVuDocument.swift Paper/PDFDocumentStore.swift Paper/TeXPreview.swift
+        compileSources=(Paper/DjVu/DjVuDocument.swift Paper/DjVu/PDFDocumentHandover.swift Paper/PDFDocumentStore.swift Paper/TeXPreview.swift
             -import-objc-header Paper/Paper-Bridging-Header.h "$output/DjVuLayers.o" "$output/DjVuPDF.o" -lc++ -lz)
     fi
     printf '\nRunning %s\n' "$test"
