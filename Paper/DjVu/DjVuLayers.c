@@ -1,9 +1,8 @@
 /* Decodes a DjVu page into separate layers instead of one flat picture.
 
-   djvudec.h is dist/djvu.c from https://github.com/kjk/djvudec at commit b97d8c7, plus the text
-   zone fix from https://github.com/kjk/djvudec/pull/1. It is compiled here, in the same unit,
-   because the layers come from functions that are not in its public header. The .h name keeps
-   Xcode from compiling it a second time. */
+   djvudec.h is an unchanged copy of dist/djvu.c from https://github.com/kjk/djvudec at commit
+   7624a03. It is compiled here, in the same unit, because the layers come from functions that
+   are not in its public header. The .h name keeps Xcode from compiling it a second time. */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #include "djvudec.h"

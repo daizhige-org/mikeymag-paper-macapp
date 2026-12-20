@@ -11,6 +11,6 @@ Paper's own source code in this repository, including the original Paper Realtim
 以下第三方组件适用各自的许可证 / Third-party components retain their own licenses:
 
 - KaTeX: [MIT license](Paper/MathResources.bundle/Contents/Resources/LICENSE).
-- djvudec (DjVu decoder, modified): [MIT license](Paper/DjVu/djvudec-LICENSE.txt).
+- djvudec (DjVu decoder): [MIT license](Paper/DjVu/djvudec-LICENSE.txt).
 - Realtime TeX VS Code backend: [MIT license](https://github.com/HenryXiaoYang/realtime-tex-vsc-plugin/blob/v0.0.7/LICENSE), included in the packaged Paper extension.
 - The separately installed [rtex engine](https://github.com/HenryXiaoYang/realtime-tex) is not bundled with Paper.
