@@ -20,13 +20,14 @@ struct PageMemoryControlView: View {
             if isHovered, rememberedPageNumber != nil {
                 memoryIndicatorView
                     .padding(.leading, 18)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 18 - pdfScrollBarMargin)
             }
         }
-        .frame(width: 270, height: 120)
+        .frame(width: 270, height: 120 - pdfScrollBarMargin)
         .onHover { hovering in
             isHovered = hovering
         }
+        .padding(.bottom, pdfScrollBarMargin)
         .zIndex(10)
     }
 

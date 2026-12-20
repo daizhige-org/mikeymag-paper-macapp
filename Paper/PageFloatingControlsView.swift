@@ -5,6 +5,9 @@
 
 import SwiftUI
 
+/// Room that hover areas over the PDF leave free, because they would take the clicks for its scroll bars.
+let pdfScrollBarMargin = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+
 struct PageFloatingControlsView: View {
     let currentPageNumber: Int
     let totalPageCount: Int
@@ -24,21 +27,22 @@ struct PageFloatingControlsView: View {
 
             if isHovered || isEditingPageNumber {
                 pageIndicatorView
-                    .padding(.trailing, 18)
-                    .padding(.bottom, 18)
+                    .padding(.trailing, 18 - pdfScrollBarMargin)
+                    .padding(.bottom, 18 - pdfScrollBarMargin)
 
                 VStack(spacing: 4) {
                     jumpButton("arrow.up.to.line", title: "到第一页", page: 1)
                     jumpButton("arrow.down.to.line", title: "到最后一页", page: totalPageCount)
                 }
-                    .padding(.trailing, 28)
-                    .padding(.bottom, 64)
+                    .padding(.trailing, 28 - pdfScrollBarMargin)
+                    .padding(.bottom, 64 - pdfScrollBarMargin)
             }
         }
-        .frame(width: 190, height: 140)
+        .frame(width: 190 - pdfScrollBarMargin, height: 140 - pdfScrollBarMargin)
         .onHover { hovering in
             isHovered = hovering
         }
+        .padding([.trailing, .bottom], pdfScrollBarMargin)
         .zIndex(10)
     }
 

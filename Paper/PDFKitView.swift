@@ -565,27 +565,22 @@ final class TrackingPDFView: PDFView {
         guard bounds.contains(picturePoint) else { return nil }
         if let editor = textAnnotations.hitTestEditor(at: picturePoint) { return editor }
         if selectedAnnotationTool == .areaSnapshot, let hit = regionSelection?.menuHitTest(at: picturePoint) { return hit }
+        // The scroll bars work with every tool.
+        if isOverScroller(at: convert(picturePoint, to: nil)), let scroller = super.hitTest(point) as? NSScroller { return scroller }
         if bounds.contains(picturePoint),
            imageInteraction.handle(at: picturePoint) != nil || imageInteraction.image(at: picturePoint) != nil {
             return self
         }
         if selectedAnnotationTool == .areaSnapshot {
             let viewPoint = convert(point, from: superview)
-            if let hit = super.hitTest(point), hit is NSScroller { return hit }
             return bounds.contains(viewPoint) ? self : nil
         }
-        if selectedAnnotationTool == .textBox {
-            if let hit = super.hitTest(point), hit is NSScroller { return hit }
-            return self
-        }
-        if isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
-            if let hit = super.hitTest(point), hit is NSScroller { return hit }
+        if selectedAnnotationTool == .textBox || isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
             return self
         }
 
         if selectedAnnotationTool == .browse {
             let hit = super.hitTest(point)
-            if hit is NSScroller { return hit }
             let viewPoint = convert(point, from: superview)
             if textAnnotations.hasFinalizedText(at: viewPoint) { return self }
             if let page = page(for: viewPoint, nearest: false) {
