@@ -616,7 +616,13 @@ final class TrackingPDFView: PDFView {
             NSEvent.removeMonitor(readerClickMonitor)
             self.readerClickMonitor = nil
         }
-        if window != nil {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.willResignActiveNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(readerDidLoseFocus),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(readerDidLoseFocus),
+                                                   name: NSApplication.willResignActiveNotification, object: nil)
             readerClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
                 guard let self, let window = self.window, event.window === window else { return event }
                 if event.type == .keyDown {
@@ -4833,6 +4839,11 @@ final class TrackingPDFView: PDFView {
         return nil
     }
 
+    private func isOverToolOptions(_ point: CGPoint) -> Bool {
+        guard let content = window?.contentView else { return false }
+        return TextAnnotationFormattingRegionView.contains(point, in: content)
+    }
+
     private var annotationCursor: NSCursor? {
         switch selectedAnnotationTool {
         case .pen, .highlighter:
@@ -4849,8 +4860,7 @@ final class TrackingPDFView: PDFView {
     }
 
     private func updateAnnotationCursor(at point: CGPoint? = nil) {
-        guard let window, NSApp.keyWindow === window,
-              !keepArrowOutsidePDF(at: point ?? window.mouseLocationOutsideOfEventStream) else { return }
+        guard let window, !keepArrowOutsidePDF(at: point ?? window.mouseLocationOutsideOfEventStream) else { return }
         annotationCursor?.set()
     }
 
@@ -4864,8 +4874,30 @@ final class TrackingPDFView: PDFView {
         return point
     }
 
+    /// PDFKit also reports mouse movement outside this view, where the tool's cursor must not appear.
+    private func isPointerOverReader(at point: CGPoint) -> Bool {
+        guard let window, window.isKeyWindow, let content = window.contentView,
+              // Views do not clip by default, so visibleRect can reach past the bounds.
+              bounds.intersection(visibleRect).contains(convert(point, from: nil)) else { return false }
+        let top = NSWindow.windowNumber(at: window.convertPoint(toScreen: point), belowWindowWithWindowNumber: 0)
+        guard top == 0 || top == window.windowNumber else { return false }
+        guard let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point) else { return false }
+        return hit === self || hit.isDescendant(of: self)
+    }
+
+    @objc private func readerDidLoseFocus() {
+        // No mouseExited arrives when the window loses focus with the pointer still over it.
+        guard isAnnotationDrawingTool || [.eraser, .textBox, .areaSnapshot].contains(selectedAnnotationTool) else { return }
+        NSCursor.arrow.set()
+    }
+
+    /// Whether the tool's cursor must not show at this point.
     private func keepArrowOutsidePDF(at point: CGPoint) -> Bool {
-        guard selectedAnnotationTool != .browse, annotationPagePoint(at: point) == nil else { return false }
+        guard selectedAnnotationTool != .browse else { return false }
+        let isOverReader = isPointerOverReader(at: point)
+        guard !isOverReader || annotationPagePoint(at: point) == nil else { return false }
+        // Other controls, and other windows, choose their own cursor.
+        guard isOverReader || isOverToolOptions(point) else { return true }
         NSCursor.arrow.set()
         return true
     }
@@ -4911,12 +4943,13 @@ final class TrackingPDFView: PDFView {
     }
 
     private func updateRegionSelectionCursor(with event: NSEvent) {
+        guard isPointerOverReader(at: event.locationInWindow) else { return }
         guard let point = annotationPagePoint(at: event.locationInWindow) else { NSCursor.arrow.set(); return }
         (regionSelection?.cursor(at: point) ?? .crosshair).set()
     }
 
     @discardableResult private func updateFinalizedTextCursor(with event: NSEvent) -> Bool {
-        guard !isLaserPointer else { return false }
+        guard !isLaserPointer, textAnnotations.isMoving || isPointerOverReader(at: event.locationInWindow) else { return false }
         let point = convert(event.locationInWindow, from: nil)
         if let cursor = imageInteraction.cursor(at: point) {
             cursor.set()

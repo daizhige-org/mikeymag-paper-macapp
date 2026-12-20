@@ -32,7 +32,7 @@ if [ "$#" -eq 0 ]; then
     set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFTextSearchRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
         PDFReadingInteractionRegression PDFReaderV3Regression PDFNativeLayerProbe AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression LaserPointerRegression ReaderWindowCloseRegression ReaderFileMenuRegression PDFAnnotationSaveRegression \
         TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
-        MathAnnotationRegression MathLayoutRegression DjVuRegression
+        MathAnnotationRegression MathLayoutRegression DjVuRegression ReaderCursorRegression
 fi
 for test in "$@"; do
     compileSources=("${sources[@]}")
