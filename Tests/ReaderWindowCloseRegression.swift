@@ -1,51 +1,50 @@
 import AppKit
+import SwiftUI
 
-@main struct ReaderWindowCloseRegression {
-    final class OriginalDelegate: NSObject, NSWindowDelegate {
-        var didClose = false
-        var shouldZoomCalls = 0
-
-        func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool {
-            shouldZoomCalls += 1
-            return false
-        }
-
-        func windowWillClose(_ notification: Notification) { didClose = true }
+// The close button may only close the reader window when the unsaved changes check allows it.
+// The window keeps its own delegate, which SwiftUI needs to find the window again.
+@main
+struct ReaderWindowCloseRegression {
+    final class Original: NSObject, NSWindowDelegate {
+        var closed = 0, allowsClosing = true
+        func windowWillClose(_ notification: Notification) { closed += 1 }
+        func windowShouldClose(_ sender: NSWindow) -> Bool { allowsClosing }
     }
 
     static func main() {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 400, height: 300),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let original = Original()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let original = OriginalDelegate()
         window.delegate = original
-        let closeGuard = ReaderWindowCloseGuard()
-        closeGuard.install(on: window)
-        window.setFrameOrigin(CGPoint(x: -3000, y: 0))
+        let button = window.standardWindowButton(.closeButton)!
+        let target = button.target, action = button.action
+        var asked = 0, allowed = false
+        let view = ReaderWindowCloseGuard.GuardView { asked += 1; return allowed }
+        window.contentView!.addSubview(view)
         window.orderFront(nil)
-        precondition(window.delegate?.windowShouldZoom?(window, toFrame: window.frame) == false)
-        precondition(original.shouldZoomCalls == 1, "Existing window delegate methods must be forwarded")
-
-        var closeRequests = 0
-        var allowClose = false
-        closeGuard.requestClose = {
-            closeRequests += 1
-            precondition(window.isVisible, "The reader must remain open until save checks finish")
-            if allowClose { window.close() }
-        }
-        precondition(!closeGuard.windowShouldClose(window) && !closeGuard.windowShouldClose(window))
-        precondition(window.isVisible && closeRequests == 0, "Close must be deferred until the next event loop")
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-        precondition(window.isVisible && closeRequests == 1 && !original.didClose,
-                     "Repeated close events must coalesce and allow cancellation")
-        allowClose = true
-        window.performClose(nil)
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-        precondition(!window.isVisible && closeRequests == 2 && original.didClose,
-                     "AppKit's close action must take the same route: \(closeRequests) close requests")
-        closeGuard.uninstall()
         precondition(window.delegate === original)
-        print("PASS: red close waits for the save decision, can retry, and preserves window delegate callbacks")
+
+        button.performClick(nil)
+        precondition(asked == 1 && window.isVisible && original.closed == 0, "unsaved changes keep the window open")
+
+        allowed = true
+        original.allowsClosing = false
+        button.performClick(nil)
+        precondition(asked == 2 && window.isVisible, "the window's delegate can still refuse")
+
+        // If AppKit resets the button, the guard comes back.
+        button.target = target
+        button.action = action
+        NotificationCenter.default.post(name: NSWindow.didUpdateNotification, object: window)
+
+        original.allowsClosing = true
+        button.performClick(nil)
+        precondition(asked == 3 && !window.isVisible && original.closed == 1)
+
+        view.removeFromSuperview()
+        precondition(button.target === target && button.action == action, "leaving the window restores its button")
+        print("PASS reader window asks before closing")
     }
 }

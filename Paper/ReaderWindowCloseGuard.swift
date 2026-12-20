@@ -1,79 +1,66 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 
-/// Preserve SwiftUI's window delegate while routing user-initiated close through
-/// the same save/discard checks as Quit, before the reader view is dismantled.
-final class ReaderWindowCloseGuard: NSObject, NSWindowDelegate {
-    private weak var window: NSWindow?
-    private weak var original: (any NSWindowDelegate)?
-    var requestClose: () -> Void = {}
-    private var closeScheduled = false
+/// Asks before the close button closes the reader window. Closing it also quits the app, and by then
+/// it is too late to ask about unsaved changes, because the window and its tabs are already gone.
+///
+/// This takes over the button, not the window's delegate: SwiftUI finds its windows through its own
+/// delegate, and with another one in place, opening a file from Finder quits the app.
+struct ReaderWindowCloseGuard: NSViewRepresentable {
+    let shouldClose: () -> Bool
 
-    func install(on window: NSWindow?) {
-        if self.window === window, window?.delegate === self { return }
-        uninstall()
-        self.window = window
-        original = window?.delegate
-        window?.delegate = self
+    func makeNSView(context: Context) -> GuardView { GuardView(shouldClose: shouldClose) }
+
+    func updateNSView(_ view: GuardView, context: Context) {
+        view.shouldClose = shouldClose
+        view.install()
     }
 
-    func uninstall() {
-        if window?.delegate === self { window?.delegate = original }
-        window = nil
-        original = nil
-    }
+    final class GuardView: NSView {
+        var shouldClose: () -> Bool
+        private weak var button: NSButton?
+        private weak var originalTarget: AnyObject?
+        private var originalAction: Selector?
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !closeScheduled else { return false }
-        closeScheduled = true
-        DispatchQueue.main.async { [weak self, weak sender] in
-            guard let self else { return }
-            self.closeScheduled = false
-            guard let sender, self.window === sender else { return }
-            self.requestClose()
+        init(shouldClose: @escaping () -> Bool) {
+            self.shouldClose = shouldClose
+            super.init(frame: .zero)
         }
-        return false
-    }
 
-    override func responds(to selector: Selector!) -> Bool {
-        super.responds(to: selector) || original?.responds(to: selector) == true
-    }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
 
-    override func forwardingTarget(for selector: Selector!) -> Any? {
-        if let original, original.responds(to: selector) { return original }
-        return super.forwardingTarget(for: selector)
-    }
-}
-
-struct ReaderWindowCloseBridge: NSViewRepresentable {
-    let requestClose: () -> Void
-
-    func makeNSView(context: Context) -> Anchor { Anchor() }
-
-    func updateNSView(_ anchor: Anchor, context: Context) {
-        anchor.closeGuard.requestClose = requestClose
-        anchor.installWhenReady()
-    }
-
-    static func dismantleNSView(_ anchor: Anchor, coordinator: ()) {
-        anchor.closeGuard.uninstall()
-    }
-
-    final class Anchor: NSView {
-        let closeGuard = ReaderWindowCloseGuard()
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
+            if let button, button.target === self {
+                button.target = originalTarget
+                button.action = originalAction
+            }
+            button = nil
+            super.viewWillMove(toWindow: newWindow)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window == nil { closeGuard.uninstall() }
-            else { installWhenReady() }
+            guard let window else { return }
+            install()
+            // AppKit may replace the button, for example when the window's style changes.
+            NotificationCenter.default.addObserver(self, selector: #selector(install),
+                                                   name: NSWindow.didUpdateNotification, object: window)
         }
 
-        func installWhenReady() {
-            guard let window else { return }
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.window === window else { return }
-                self.closeGuard.install(on: window)
-            }
+        @objc func install() {
+            guard let current = window?.standardWindowButton(.closeButton), current.target !== self else { return }
+            button = current
+            originalTarget = current.target
+            originalAction = current.action
+            current.target = self
+            current.action = #selector(closeWindow)
+        }
+
+        @objc private func closeWindow(_ sender: Any?) {
+            guard shouldClose(), let originalAction else { return }
+            NSApp.sendAction(originalAction, to: originalTarget, from: sender)
         }
     }
 }

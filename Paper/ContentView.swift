@@ -426,6 +426,11 @@ struct ContentView: View {
 
     var body: some View {
         readerLayout
+        .background(ReaderWindowCloseGuard {
+            // Closing the only window quits the app. Quit instead, so that the window stays if quitting is cancelled.
+            requestQuitApplication()
+            return false
+        })
         .onChange(of: fileMenuState, initial: true) { _, state in ReaderFileMenu.shared.state = state }
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
@@ -451,7 +456,6 @@ struct ContentView: View {
             completedSearch = query
             scheduleSearchResultScrollRestoration()
         }
-        .background { ReaderWindowCloseBridge(requestClose: requestQuitApplication) }
         .onAppear {
             restoreReaderSession()
             AppLifecycleCoordinator.shouldCancelTermination = {

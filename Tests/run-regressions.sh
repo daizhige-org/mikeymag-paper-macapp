@@ -42,9 +42,6 @@ for test in "$@"; do
     if [ "$test" = PDFTextSearchRegression ]; then
         compileSources=(Paper/PDFTextSearch.swift)
     fi
-    if [ "$test" = ReaderWindowCloseRegression ]; then
-        compileSources=(Paper/ReaderWindowCloseGuard.swift)
-    fi
     if [ "$test" = ReaderFileMenuRegression ]; then
         compileSources+=(Paper/PDFTabBarView.swift Paper/ReaderToolbarView.swift Paper/ReaderBackground.swift Paper/PenToolIconView.swift Paper/AnnotationOptionsBarView.swift)
     fi
@@ -53,6 +50,7 @@ for test in "$@"; do
     if [ "$test" = TextAnnotationHostingRegression ]; then compileSources+=(Paper/AnnotationOptionsBarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = PDFRegionToolbarRegression ]; then compileSources+=(Paper/ReaderToolbarView.swift Paper/PenToolIconView.swift); fi
     if [ "$test" = RegionFavoriteRegression ]; then compileSources+=(Paper/RegionFavoriteLibrary.swift Paper/RegionFavoritePreviewController.swift Paper/RegionFavoritesView.swift); fi
+    if [ "$test" = ReaderWindowCloseRegression ]; then compileSources=(Paper/ReaderWindowCloseGuard.swift); fi
     if [ "$test" = DjVuRegression ]; then
         # The decoder is C and C++; build it the way the app does.
         xcrun clang -c -O2 -std=gnu17 Paper/DjVu/DjVuLayers.c -o "$output/DjVuLayers.o"

@@ -54,21 +54,21 @@ import PDFKit
         let editor = window.firstResponder as! NSTextView
         editor.insertText("Save me without clicking outside.", replacementRange: NSRange(location: NSNotFound, length: 0))
         precondition(page.annotations.count == 1)
-        let closeGuard = ReaderWindowCloseGuard()
-        closeGuard.install(on: window)
         var expectedRevision = originalRevision
         var saveError: Error?
-        closeGuard.requestClose = {
+        let closeGuard = ReaderWindowCloseGuard.GuardView {
             view.finishAnnotationEditsForSave()
             do {
                 try PDFDocumentStore.write(document, to: original, replacing: expectedRevision)
                 saveError = nil
-                window.close()
-            } catch { saveError = error }
+                return true
+            } catch { saveError = error; return false }
         }
+        view.addSubview(closeGuard)
+        let closeButton = window.standardWindowButton(.closeButton)!
         // A different process may have rebuilt the PDF between opening and closing it.
         try (data as Data).write(to: original, options: .atomic)
-        window.performClose(nil)
+        closeButton.performClick(nil)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
         precondition(window.isVisible && saveError is PDFDocumentStore.WriteError && page.annotations.count == 2)
         precondition(PDFDocument(url: original)?.page(at: 0)?.annotations.isEmpty == true)
@@ -77,7 +77,7 @@ import PDFKit
         precondition(recovered.count == 2 && recovered.contains { $0.contents == "Save me without clicking outside." })
 
         expectedRevision = PDFFileRevision(url: original)!
-        window.performClose(nil)
+        closeButton.performClick(nil)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
         let saved = PDFDocument(url: original)!.page(at: 0)!.annotations
         precondition(!window.isVisible && saveError == nil && saved.count == 2)
