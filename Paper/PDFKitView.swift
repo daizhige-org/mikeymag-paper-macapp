@@ -604,6 +604,12 @@ final class TrackingPDFView: PDFView {
         syncMarker?.position(in: self)
     }
 
+    override func layoutDocumentView() {
+        super.layoutDocumentView()
+        // PDFKit can move the pages, for example after a rotation, without calling layout().
+        regionSelection?.layoutSelection()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         drawingOverlay?.layoutDrawing()
