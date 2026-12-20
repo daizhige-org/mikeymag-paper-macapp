@@ -462,6 +462,7 @@ final class TrackingPDFView: PDFView {
     private weak var syncNotice: NSTextField?
     private weak var refreshShield: PDFRefreshShield?
     private var needsRestoredViewportRedraw = false
+    private var isForwardingZoomGesture = false
     private var readerClickMonitor: Any?
     private lazy var imageInteraction = PDFImageInteraction(view: self)
     private var consumesReaderDrag = false
@@ -602,6 +603,24 @@ final class TrackingPDFView: PDFView {
         imageInteraction.layout()
         layoutPaperTint()
         syncMarker?.position(in: self)
+    }
+
+    // hitTest often returns this view itself, for example over blank paper or with the pen. PDFKit's
+    // inner scroll view does the zooming, so it would never see these gestures.
+    override func magnify(with event: NSEvent) {
+        forwardZoomGesture { $0.magnify(with: event) }
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        forwardZoomGesture { $0.smartMagnify(with: event) }
+    }
+
+    private func forwardZoomGesture(_ send: (NSScrollView) -> Void) {
+        // The scroll view passes a gesture it does not use back to this view.
+        guard !isForwardingZoomGesture, let scrollView = documentView?.enclosingScrollView else { return }
+        isForwardingZoomGesture = true
+        defer { isForwardingZoomGesture = false }
+        send(scrollView)
     }
 
     override func layoutDocumentView() {
