@@ -94,7 +94,13 @@ struct TextAnnotationRegression {
         precondition((storage.attribute(.font, at: 0, effectiveRange: nil) as! NSFont).pointSize == fontBeforeZoom, "Zoom must not change stored font size")
         let actualAnchor = view.convert(textEditor.convert(CGPoint.zero, to: view), to: page)
         precondition(close(actualAnchor.x, initialOrigin.x) && close(actualAnchor.y, initialOrigin.y), "The editor must stay on the same PDF point after zoom")
-        let hitPoint = view.convert(CGPoint(x: 100, y: 640), from: page)
+        // Zooming moved part of the editor out of the reader, where it must not take clicks from other controls.
+        let editorFrame = textEditor.convert(textEditor.bounds, to: view)
+        let visibleFrame = editorFrame.intersection(view.bounds)
+        precondition(!visibleFrame.isEmpty && editorFrame.maxY > view.bounds.maxY)
+        let hiddenPoint = CGPoint(x: editorFrame.midX, y: editorFrame.maxY - 1)
+        precondition(view.hitTest(view.convert(hiddenPoint, to: view.superview)) == nil, "Text outside the reader must not take clicks")
+        let hitPoint = CGPoint(x: visibleFrame.midX, y: visibleFrame.midY)
         precondition(view.hitTest(view.convert(hitPoint, to: view.superview)) === textEditor, "Mouse clicks inside active text must reach the editor")
         finish()
         let annotation = page.annotations.last as! PaperTextAnnotation
